@@ -8,13 +8,16 @@ from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import Response as _Response
 
-# INVENTORY CONTROL v1.0.0  (aplikasi mandiri, terpisah dari ZLINK / HA-Inventory)
-# Peran   : admin (owner), tim (tim internal), borrower (warga)
-# Barang  : dua inventory (nama bisa diganti), dengan jumlah (qty)
-# Kode    : otomatis  <KODE-INVENTORY>-<KATEGORI>-<URUT>, contoh ZL-MSN-001
-# Tampilan: layar penuh, otomatis menyesuaikan HP, 3 mode (Besar / Kecil / Daftar),
-#           header + toolbar tetap di atas saat scroll
+# INVENTORY CONTROL v1.1.0  (aplikasi mandiri, terpisah dari ZLINK / HA-Inventory)
+# Peran    : admin (owner), tim (tim internal), borrower (warga)
+# Inventory: jumlahnya bebas, diatur di menu Pengaturan (nama + kode), tidak perlu restart
+# Kategori : bawaan + kategori sendiri (ketik langsung di form barang atau atur di Pengaturan)
+# Varian   : satu barang bisa punya banyak varian, masing-masing punya stok sendiri
+# Kode     : otomatis  <KODE-INVENTORY>-<KATEGORI>-<URUT>, contoh ZL-MSN-001
+# Tanggal  : tampil dan diketik dd/mm/yyyy (database tetap menyimpan format ISO)
+# Tampilan : layar penuh, otomatis menyesuaikan HP, 3 mode (Besar / Kecil / Daftar)
 
+APP_VERSION = '1.1.0'
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DATA.mkdir(parents=True, exist_ok=True)
 (DATA / 'photos').mkdir(exist_ok=True)
@@ -23,9 +26,12 @@ if not KEY.exists():
     KEY.write_text(secrets.token_hex(32))
     KEY.chmod(0o600)
 
+ITEM_PHOTO_MAX = 2 * 1024 * 1024
+LOAN_PHOTO_MAX = 8 * 1024 * 1024
+
 
 def _setting(key, default):
-    """Nilai pengaturan: variabel lingkungan > /data/options.json (Home Assistant) > bawaan."""
+    """Hanya dipakai sekali untuk mengisi nama inventory awal (versi lama): env > /data/options.json > bawaan."""
     v = os.getenv(key.upper())
     if v is None:
         try:
@@ -36,21 +42,19 @@ def _setting(key, default):
     return v or default
 
 
-def _code(v, default):
+def _code4(v, default):
     c = _re.sub(r'[^A-Z0-9]', '', v.upper())[:4]
     return c or default
 
 
-GROUP_A_NAME = _setting('group_a_name', 'ZLINK')[:30]
-GROUP_B_NAME = _setting('group_b_name', 'Gang')[:30]
-CODE_A = _code(_setting('group_a_code', 'ZL'), 'ZL')
-CODE_B = _code(_setting('group_b_code', 'GG'), 'GG')
-if CODE_B == CODE_A:
-    CODE_B = CODE_B[:3] + '2'
+SEED_A_NAME = 'Inventory ' + _setting('group_a_name', 'ZLINK')[:30]
+SEED_B_NAME = 'Inventory ' + _setting('group_b_name', 'Gang')[:30]
+SEED_A_CODE = _code4(_setting('group_a_code', 'ZL'), 'ZL')
+SEED_B_CODE = _code4(_setting('group_b_code', 'GG'), 'GG')
+if SEED_B_CODE == SEED_A_CODE:
+    SEED_B_CODE = SEED_B_CODE[:3] + '2'
 
 ROLES = {'admin': 'Admin', 'tim': 'Tim Internal', 'borrower': 'Warga'}
-OWNERS = {'pribadi': 'Inventory ' + GROUP_A_NAME, 'gang': 'Inventory ' + GROUP_B_NAME}
-CODE_PREFIX = {'pribadi': CODE_A, 'gang': CODE_B}
 VIEWS = {'besar': 'Besar', 'kecil': 'Kecil', 'daftar': 'Daftar'}
 STATUS = {
     'pending': 'Menunggu persetujuan',
@@ -63,9 +67,9 @@ STATUS = {
 ACTIVE = ('pending', 'approved', 'return_requested')
 ACTIVE_SQL = "('pending','approved','return_requested')"
 
-# Urutan = prioritas. Yang lebih spesifik harus di atas
-# (misalnya "mata bor" harus dibaca sebelum "bor").
-CATEGORIES = [
+# Kategori bawaan. Urutan = prioritas pembacaan (yang lebih spesifik di atas,
+# misalnya "mata bor" harus dibaca sebelum "bor"). Bisa diubah di menu Pengaturan.
+BUILTIN_CATEGORIES = [
     ('PNY', 'Toolbox & Penyimpanan', ['toolbox', 'tool box', 'kotak perkakas', 'kotak alat']),
     ('MTB', 'Mata Bor & Aksesori Mesin', ['mata', 'bit', 'chuck', 'kepala bor']),
     ('TGA', 'Tangga & Akses Ketinggian', ['tangga', 'scaffolding', 'scaffold', 'steger', 'perancah']),
@@ -93,26 +97,6 @@ CATEGORIES = [
                                    'mikrofon', 'sound system', 'amplifier', 'proyektor']),
 ]
 FALLBACK_CAT = 'LNN'
-CAT_LABELS = {k: v for k, v, _ in CATEGORIES}
-CAT_LABELS[FALLBACK_CAT] = 'Lainnya'
-_CAT_RULES = [(k, _re.compile(r'(?<![a-z0-9])(?:' + '|'.join(_re.escape(w) for w in words) + r')(?![a-z0-9])'))
-              for k, _, words in CATEGORIES]
-
-
-def _norm(text):
-    return ' '.join(_re.sub(r'[^a-z0-9]+', ' ', (text or '').lower()).split())
-
-
-def detect_category(name, spec=''):
-    """Tebak kategori dari nama. Jika nama tidak cocok, coba spesifikasi. Jika tetap tidak, 'LNN'."""
-    for text in (_norm(name), _norm(spec)):
-        if not text:
-            continue
-        for key, rx in _CAT_RULES:
-            if rx.search(text):
-                return key
-    return FALLBACK_CAT
-
 
 app = FastAPI(title='Inventory Control', docs_url=None, redoc_url=None)
 # Nama cookie khusus supaya tidak bentrok dengan aplikasi lain (misalnya ZLINK Inventory)
@@ -133,26 +117,128 @@ def db():
         conn.close()
 
 
+def begin(c):
+    """Mulai transaksi tulis. Dipanggil sekali di awal blok, sebelum perintah tulis apa pun."""
+    c.execute('BEGIN IMMEDIATE')
+
+
+# ---------------------------------------------------------------- kategori
+def _norm(text):
+    return ' '.join(_re.sub(r'[^a-z0-9]+', ' ', (text or '').lower()).split())
+
+
+def load_rules(c):
+    rules = []
+    for row in c.execute('SELECT code, keywords FROM inv_categories ORDER BY pos, code').fetchall():
+        words = [_norm(w) for w in (row['keywords'] or '').split(',')]
+        words = [w for w in words if w]
+        if words:
+            rules.append((row['code'], _re.compile(r'(?<![a-z0-9])(?:' + '|'.join(_re.escape(w) for w in words) + r')(?![a-z0-9])')))
+    return rules
+
+
+def detect_category(c, name, spec='', rules=None):
+    """Tebak kategori dari nama. Jika tidak cocok, coba spesifikasi. Jika tetap tidak, 'LNN' (Lainnya)."""
+    if rules is None:
+        rules = load_rules(c)
+    for text in (_norm(name), _norm(spec)):
+        if not text:
+            continue
+        for code, rx in rules:
+            if rx.search(text):
+                return code
+    return FALLBACK_CAT
+
+
+def cat_labels(c):
+    rows = c.execute("SELECT code, name FROM inv_categories ORDER BY CASE code WHEN 'LNN' THEN 1 ELSE 0 END, name COLLATE NOCASE").fetchall()
+    return dict((r['code'], r['name']) for r in rows)
+
+
+def make_cat_code(c, name):
+    taken = set(r[0] for r in c.execute('SELECT code FROM inv_categories'))
+    base = _re.sub(r'[^A-Z0-9]', '', (name or '').upper()) or 'KAT'
+    base = (base + 'XXX')[:12]
+    cands = [base[:3]] + [base[:2] + ch for ch in base[3:]] + [base[:2] + str(d) for d in range(1, 10)] + ['K%02d' % d for d in range(10, 100)]
+    for cnd in cands:
+        if cnd not in taken and cnd != FALLBACK_CAT:
+            return cnd
+    return 'K' + secrets.token_hex(2).upper()
+
+
+def ensure_category(c, text):
+    """Cari kategori dengan nama itu; jika belum ada, buat baru (kode dibuat otomatis)."""
+    name = clean(text, 40)
+    if not name:
+        return None
+    row = c.execute('SELECT code FROM inv_categories WHERE lower(name)=lower(?) OR code=?', (name, name.upper())).fetchone()
+    if row:
+        return row['code']
+    code = make_cat_code(c, name)
+    pos = c.execute('SELECT COALESCE(MIN(pos),0)-1 FROM inv_categories').fetchone()[0]
+    c.execute('INSERT INTO inv_categories(code,name,keywords,builtin,pos) VALUES(?,?,?,0,?)', (code, name, _norm(name), pos))
+    return code
+
+
+# ---------------------------------------------------------------- database + migrasi
+def _unique_code(taken, base):
+    base = _re.sub(r'[^A-Z0-9]', '', (base or '').upper()) or 'XX'
+    base = (base + 'XX')[:4]
+    if base not in taken:
+        return base
+    for n in range(2, 100):
+        cnd = base[:3] + str(n % 10) if n < 10 else base[:2] + str(n)
+        if cnd not in taken:
+            return cnd
+    return 'G' + secrets.token_hex(1).upper()
+
+
 with db() as c:
     c.executescript('''
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, brand TEXT, spec TEXT, location TEXT, photo TEXT, owner_type TEXT NOT NULL DEFAULT 'pribadi', qty INTEGER NOT NULL DEFAULT 1, category TEXT, buy_date TEXT, price INTEGER);
-    CREATE TABLE IF NOT EXISTS loans(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), user_id INTEGER NOT NULL REFERENCES users(id), start TEXT, due TEXT, location TEXT, status TEXT, returned TEXT, borrower TEXT, qty INTEGER NOT NULL DEFAULT 1, note TEXT, lost INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS loans(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), user_id INTEGER NOT NULL REFERENCES users(id), start TEXT, due TEXT, location TEXT, status TEXT, returned TEXT, borrower TEXT, qty INTEGER NOT NULL DEFAULT 1, note TEXT, lost INTEGER NOT NULL DEFAULT 0, variant_id INTEGER, photo TEXT);
+    CREATE TABLE IF NOT EXISTS inv_groups(id INTEGER PRIMARY KEY, gkey TEXT UNIQUE NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS inv_categories(code TEXT PRIMARY KEY, name TEXT NOT NULL, keywords TEXT NOT NULL DEFAULT '', builtin INTEGER NOT NULL DEFAULT 0, pos INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS item_variants(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), name TEXT NOT NULL, qty INTEGER NOT NULL DEFAULT 1);
     DROP INDEX IF EXISTS active_loan;
     ''')
     # migrasi aman untuk database versi lama (hanya menambah kolom, tidak menghapus data)
-    have = {row[1] for row in c.execute('PRAGMA table_info(items)')}
+    have = set(row[1] for row in c.execute('PRAGMA table_info(items)'))
     for col, ddl in (('owner_type', "TEXT NOT NULL DEFAULT 'pribadi'"), ('qty', 'INTEGER NOT NULL DEFAULT 1'),
                      ('category', 'TEXT'), ('buy_date', 'TEXT'), ('price', 'INTEGER')):
         if col not in have:
             c.execute('ALTER TABLE items ADD COLUMN ' + col + ' ' + ddl)
-    have = {row[1] for row in c.execute('PRAGMA table_info(loans)')}
-    for col, ddl in (('borrower', 'TEXT'), ('qty', 'INTEGER NOT NULL DEFAULT 1'), ('note', 'TEXT'), ('lost', 'INTEGER NOT NULL DEFAULT 0')):
+    have = set(row[1] for row in c.execute('PRAGMA table_info(loans)'))
+    for col, ddl in (('borrower', 'TEXT'), ('qty', 'INTEGER NOT NULL DEFAULT 1'), ('note', 'TEXT'),
+                     ('lost', 'INTEGER NOT NULL DEFAULT 0'), ('variant_id', 'INTEGER'), ('photo', 'TEXT')):
         if col not in have:
             c.execute('ALTER TABLE loans ADD COLUMN ' + col + ' ' + ddl)
-    # barang lama: isi kategori otomatis. Kode lama TIDAK diubah.
+    # inventory (grup): isi awal dari dua inventory lama, lalu diatur penuh di menu Pengaturan
+    if not c.execute('SELECT 1 FROM inv_groups').fetchone():
+        c.execute('INSERT INTO inv_groups(gkey,name,code,pos) VALUES(?,?,?,?)', ('pribadi', SEED_A_NAME, SEED_A_CODE, 10))
+        c.execute('INSERT INTO inv_groups(gkey,name,code,pos) VALUES(?,?,?,?)', ('gang', SEED_B_NAME, SEED_B_CODE, 20))
+    known = set(row[0] for row in c.execute('SELECT gkey FROM inv_groups'))
+    taken = set(row[0] for row in c.execute('SELECT code FROM inv_groups'))
+    for row in c.execute('SELECT DISTINCT owner_type FROM items').fetchall():
+        k = row[0]
+        if k not in known:
+            code = _unique_code(taken, k)
+            taken.add(code)
+            c.execute('INSERT INTO inv_groups(gkey,name,code,pos) VALUES(?,?,?,?)', (k, str(k).title(), code, 90))
+    # kategori: isi kategori bawaan (yang sudah ada tidak ditimpa)
+    for idx, (code, name, kws) in enumerate(BUILTIN_CATEGORIES):
+        c.execute('INSERT OR IGNORE INTO inv_categories(code,name,keywords,builtin,pos) VALUES(?,?,?,1,?)', (code, name, ', '.join(kws), (idx + 1) * 10))
+    c.execute('INSERT OR IGNORE INTO inv_categories(code,name,keywords,builtin,pos) VALUES(?,?,?,1,?)', (FALLBACK_CAT, 'Lainnya', '', 9999))
+    # barang lama tanpa kategori: isi otomatis. Kode lama TIDAK diubah.
+    rules = load_rules(c)
     for row in c.execute("SELECT id,name,spec FROM items WHERE category IS NULL OR category=''").fetchall():
-        c.execute('UPDATE items SET category=? WHERE id=?', (detect_category(row['name'], row['spec']), row['id']))
+        c.execute('UPDATE items SET category=? WHERE id=?', (detect_category(c, row['name'], row['spec'], rules), row['id']))
+
+
+def get_groups(c):
+    rows = c.execute('SELECT * FROM inv_groups ORDER BY pos, id').fetchall()
+    return rows, dict((r['gkey'], r) for r in rows)
 
 
 # ---------------------------------------------------------------- util
@@ -220,12 +306,38 @@ def parse_int(v, lo, hi, label):
     return n
 
 
-def parse_dates(start, due):
+def clean(v, limit=120):
+    return (v or '').strip()[:limit]
+
+
+# ---------------------------------------------------------------- tanggal dd/mm/yyyy
+def parse_date_in(v):
+    """Terima dd/mm/yyyy, d/m/yyyy, dd-mm-yyyy, dd.mm.yyyy, ddmmyyyy, dan yyyy-mm-dd. Kembalikan date atau None."""
+    s = (v or '').strip()
     try:
-        a = datetime.date.fromisoformat(start)
-        b = datetime.date.fromisoformat(due)
+        m = _re.fullmatch(r'(\d{4})-(\d{1,2})-(\d{1,2})', s)
+        if m:
+            return datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        m = _re.fullmatch(r'(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})', s) or _re.fullmatch(r'(\d{2})(\d{2})(\d{4})', s)
+        if m:
+            return datetime.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
     except ValueError:
-        raise HTTPException(400, 'Tanggal tidak valid')
+        return None
+    return None
+
+
+def fmt_date(iso):
+    """'2026-12-26' -> '26/12/2026'. Kosong tetap kosong."""
+    if not iso:
+        return ''
+    m = _re.fullmatch(r'(\d{4})-(\d{2})-(\d{2})', str(iso))
+    return m.group(3) + '/' + m.group(2) + '/' + m.group(1) if m else str(iso)
+
+
+def parse_dates(start, due):
+    a, b = parse_date_in(start), parse_date_in(due)
+    if a is None or b is None:
+        raise HTTPException(400, 'Tanggal tidak valid. Tulis dengan format dd/mm/yyyy, contoh 26/12/2026')
     if b < a:
         raise HTTPException(400, 'Target kembali tidak boleh sebelum tanggal pinjam')
     return a.isoformat(), b.isoformat()
@@ -233,13 +345,11 @@ def parse_dates(start, due):
 
 def parse_buy_date(v):
     """Tanggal beli: opsional. Kosong = tidak diketahui."""
-    v = (v or '').strip()
-    if not v:
+    if not (v or '').strip():
         return None
-    try:
-        d = datetime.date.fromisoformat(v)
-    except ValueError:
-        raise HTTPException(400, 'Tanggal pembelian tidak valid')
+    d = parse_date_in(v)
+    if d is None:
+        raise HTTPException(400, 'Tanggal pembelian tidak valid. Tulis dengan format dd/mm/yyyy')
     if d > datetime.date.today():
         raise HTTPException(400, 'Tanggal pembelian tidak boleh di masa depan')
     if d.year < 1950:
@@ -267,13 +377,33 @@ def rupiah(n):
     return 'Rp ' + format(int(n), ',').replace(',', '.')
 
 
-def clean(v, limit=120):
-    return (v or '').strip()[:limit]
+# ---------------------------------------------------------------- foto
+async def read_image(upload, limit):
+    """Baca dan periksa foto unggahan. Kembalikan (isi, ekstensi) atau None jika tidak ada file."""
+    if not upload or not upload.filename:
+        return None
+    raw = await upload.read(limit + 1)
+    if len(raw) > limit:
+        raise HTTPException(413, 'Foto maksimal ' + str(limit // (1024 * 1024)) + ' MB')
+    if raw.startswith(b'\xff\xd8\xff'):
+        return raw, '.jpg'
+    if raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        return raw, '.png'
+    if raw.startswith(b'RIFF') and raw[8:12] == b'WEBP':
+        return raw, '.webp'
+    raise HTTPException(400, 'Format foto tidak didukung (gunakan JPG, PNG, atau WebP)')
 
 
-def next_code(c, owner_type, cat):
-    """Kode berikutnya: ZL-MSN-001. Dipanggil di dalam transaksi BEGIN IMMEDIATE."""
-    prefix = CODE_PREFIX[owner_type] + '-' + cat + '-'
+def write_image(prefix, img):
+    name = prefix + secrets.token_hex(16) + img[1]
+    (DATA / 'photos' / name).write_bytes(img[0])
+    return name
+
+
+# ---------------------------------------------------------------- kode barang + varian
+def next_code(c, gcode, cat):
+    """Kode berikutnya: ZL-MSN-001. Dipanggil di dalam transaksi tulis."""
+    prefix = gcode + '-' + cat + '-'
     rx = _re.compile(_re.escape(prefix) + r'(\d+)')
     top = 0
     for row in c.execute('SELECT code FROM items WHERE code LIKE ?', (prefix + '%',)):
@@ -283,20 +413,92 @@ def next_code(c, owner_type, cat):
     return prefix + '%03d' % (top + 1)
 
 
-def insert_item(c, name, brand, location, spec, owner_type, qty, cat, buy_date, price):
-    c.execute('BEGIN IMMEDIATE')
-    code = next_code(c, owner_type, cat)
+def insert_item(c, name, brand, location, spec, owner_type, gcode, qty, cat, buy_date, price):
+    code = next_code(c, gcode, cat)
     iid = c.execute('INSERT INTO items(code,name,brand,location,spec,owner_type,qty,category,buy_date,price) '
                     'VALUES(?,?,?,?,?,?,?,?,?,?)',
                     (code, name, brand, location, spec, owner_type, qty, cat, buy_date, price)).lastrowid
     return iid, code
 
 
+def parse_variants(text):
+    """Satu varian per baris: 'Nama | Jumlah'. Jumlah boleh kosong (dianggap 1)."""
+    out, seen = [], set()
+    for no, line in enumerate((text or '').splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        name, _sep, q = line.partition('|')
+        name, q = name.strip(), q.strip()
+        if not name:
+            raise HTTPException(400, 'Varian baris ' + str(no) + ': nama kosong')
+        if len(name) > 80:
+            raise HTTPException(400, 'Varian baris ' + str(no) + ': nama maksimal 80 karakter')
+        if q == '':
+            qty = 1
+        else:
+            if not q.isdigit() or int(q) > 100000:
+                raise HTTPException(400, 'Varian baris ' + str(no) + ': jumlah harus angka (contoh: Baterai 4.0Ah | 1)')
+            qty = int(q)
+        if name.lower() in seen:
+            raise HTTPException(400, 'Varian "' + name + '" ditulis dua kali')
+        seen.add(name.lower())
+        out.append((name, qty))
+    if len(out) > 50:
+        raise HTTPException(400, 'Varian maksimal 50 per barang')
+    return out
+
+
+def held_item(c, item_id):
+    return c.execute('SELECT COALESCE(SUM(qty),0) FROM loans WHERE item_id=? AND status IN ' + ACTIVE_SQL, (item_id,)).fetchone()[0]
+
+
+def held_variant(c, vid):
+    return c.execute('SELECT COALESCE(SUM(qty),0) FROM loans WHERE variant_id=? AND status IN ' + ACTIVE_SQL, (vid,)).fetchone()[0]
+
+
+def variants_for(c, item_id):
+    return c.execute('SELECT v.*, COALESCE((SELECT SUM(l.qty) FROM loans l WHERE l.variant_id=v.id AND l.status IN '
+                     + ACTIVE_SQL + '),0) AS held FROM item_variants v WHERE v.item_id=? ORDER BY v.id', (item_id,)).fetchall()
+
+
+def recalc_item_qty(c, item_id):
+    c.execute('UPDATE items SET qty=(SELECT COALESCE(SUM(qty),0) FROM item_variants WHERE item_id=?) WHERE id=?', (item_id, item_id))
+
+
+def add_variants(c, item_id, lst):
+    """Tambah varian ke barang. Jumlah barang menjadi total semua varian."""
+    existing = c.execute('SELECT name FROM item_variants WHERE item_id=?', (item_id,)).fetchall()
+    if not existing and held_item(c, item_id):
+        raise HTTPException(409, 'Barang ini masih punya pinjaman aktif tanpa varian. Selesaikan atau kembalikan dulu sebelum menambah varian.')
+    names = set(r['name'].lower() for r in existing)
+    for name, q in lst:
+        if name.lower() in names:
+            raise HTTPException(409, 'Varian "' + name + '" sudah ada di barang ini')
+        names.add(name.lower())
+        c.execute('INSERT INTO item_variants(item_id,name,qty) VALUES(?,?,?)', (item_id, name, q))
+    recalc_item_qty(c, item_id)
+    if c.execute('SELECT qty FROM items WHERE id=?', (item_id,)).fetchone()[0] < 1:
+        raise HTTPException(400, 'Jumlah total varian minimal 1')
+
+
 # ---------------------------------------------------------------- html
-def field(name, label, value='', kind='text', required=True):
+def field(name, label, value='', kind='text', required=True, extra=''):
     req = ' required' if required else ''
     return ('<label>' + esc(label) + '<input name="' + esc(name) + '" type="' + esc(kind)
-            + '" value="' + esc(value) + '"' + req + '></label>')
+            + '" value="' + esc(value) + '"' + req + extra + '></label>')
+
+
+CAL_SVG = ('<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm-2 8h14v10H5V10z"/></svg>')
+
+
+def date_field(name, label, iso='', required=True):
+    """Kolom tanggal dd/mm/yyyy: boleh diketik, atau dipilih lewat ikon kalender."""
+    req = ' required' if required else ''
+    return ('<label>' + esc(label) + '<span class="dt"><input name="' + esc(name) + '" type="text" data-date="1" placeholder="dd/mm/yyyy" '
+            'maxlength="10" autocomplete="off" title="Format dd/mm/yyyy" pattern="[0-9]{1,2}[/.][0-9]{1,2}[/.][0-9]{4}|[0-9]{8}" value="'
+            + esc(fmt_date(iso)) + '"' + req + '><button type="button" class="cal" data-cal="1" aria-label="Pilih tanggal">' + CAL_SVG
+            + '</button><input type="date" class="pk" tabindex="-1" aria-hidden="true"></span></label>')
 
 
 def num_field(name, label, value, lo, hi):
@@ -310,6 +512,10 @@ def select_field(name, label, options, selected):
         sel = ' selected' if k == selected else ''
         opts += '<option value="' + esc(k) + '"' + sel + '>' + esc(v) + '</option>'
     return '<label>' + esc(label) + '<select name="' + esc(name) + '">' + opts + '</select></label>'
+
+
+def photo_field(name, label):
+    return '<label>' + esc(label) + '<input type="file" name="' + esc(name) + '" accept="image/jpeg,image/png,image/webp"></label>'
 
 
 def form(r, path, fields, button='Simpan', upload=False):
@@ -332,7 +538,7 @@ h3{margin:16px 0 8px}
 .stick{position:sticky;top:0;z-index:50;box-shadow:0 2px 8px #0003}
 header{background:#153e69;color:#fff;padding:8px 16px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px}
 header .brand{margin:0;font-size:18px;letter-spacing:.5px;white-space:nowrap}
-header nav{display:flex;align-items:center;gap:2px}
+header nav{display:flex;flex-wrap:wrap;align-items:center;gap:2px}
 header nav a{color:#fff;text-decoration:none;font-weight:600;padding:7px 11px;border-radius:8px}
 header nav a:hover{background:#ffffff26}
 header nav a.on{background:#ffffff38}
@@ -348,16 +554,20 @@ header .right button{margin:0;padding:7px 12px;background:#456b8e}
 .toolbar form.search input{margin:0;padding:8px 10px}
 .toolbar .btn,.toolbar button{margin:0;padding:8px 12px}
 .seg{display:inline-flex;border:1px solid #9fb3c8;border-radius:8px;overflow:hidden;background:#fff}
-.seg a{padding:7px 12px;color:#17304c;text-decoration:none;font-weight:600;font-size:14px;border-right:1px solid #cfdae6;white-space:nowrap}
+.seg a{padding:7px 12px;color:#17304c;text-decoration:none;font-weight:600;font-size:14px;border-right:1px solid #cfdae6;white-space:nowrap;flex:none}
 .seg a:last-child{border-right:0}
 .seg a.on{background:#17659d;color:#fff}
+.seg.tabs{max-width:100%;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
 .toolbar .views{margin-left:auto}
 .short{display:none}
+@media(min-width:761px){.seg.tabs{max-width:40vw}}
+@media(max-width:1500px){.toolbar h1{display:none}}
 
 main{padding:14px 16px 40px;margin:0 auto}
 main.wide{max-width:none}
 main.mid{max-width:1100px}
 main.narrow{max-width:760px}
+footer.foot{text-align:center;color:#7a8ea4;font-size:12px;padding:0 10px 24px}
 
 .card{background:#fff;border-radius:12px;padding:16px 18px;margin:12px 0;box-shadow:0 1px 6px #0001}
 input,textarea,select{display:block;width:100%;padding:10px;margin:6px 0 14px;border:1px solid #c3d0de;border-radius:7px;font:inherit;font-size:16px;background:#fff;color:inherit}
@@ -365,12 +575,24 @@ textarea{min-height:80px}
 label{display:block;font-weight:600}
 button,.btn{background:#17659d;color:#fff;border:0;padding:10px 14px;border-radius:8px;cursor:pointer;display:inline-block;text-decoration:none;margin:4px 0;font:inherit;font-weight:600;font-size:14px}
 .btn.alt{background:#6b8097}
+button.danger{background:#a33}
 .tag{display:inline-block;background:#e3edf7;color:#17304c;border-radius:20px;padding:2px 10px;font-size:12px;font-weight:600}
 .late{display:inline-block;background:#fde2e2;color:#a11;border-radius:20px;padding:2px 10px;font-size:12px;font-weight:700}
 .muted{color:#566b82;margin:3px 0;font-size:13px}
 .code{font-family:ui-monospace,Consolas,monospace;background:#eef3f8;border-radius:6px;padding:1px 7px;font-size:12px}
+.vt{display:inline-block;background:#fff4d6;color:#6b4a00;border-radius:6px;padding:1px 8px;font-size:12px;margin:2px 4px 2px 0}
 details{margin-top:12px}
 summary{cursor:pointer;font-weight:600}
+.row2{display:flex;flex-wrap:wrap;gap:0 10px}
+.row2>label{flex:1 1 170px}
+.lt{width:44px;height:44px;object-fit:cover;border-radius:6px;display:block}
+.lp{max-width:200px;max-height:150px;border-radius:8px;display:block;margin-top:6px}
+
+/* ---- kolom tanggal dd/mm/yyyy ---- */
+.dt{position:relative;display:flex;gap:6px;align-items:flex-start}
+.dt input[type=text]{flex:1;min-width:0}
+.dt .cal{margin:6px 0 14px;height:44px;padding:0 12px;display:inline-flex;align-items:center;background:#6b8097}
+.dt .pk{position:absolute;left:0;bottom:14px;width:1px!important;height:1px;padding:0;margin:0;border:0;opacity:0;pointer-events:none}
 
 /* ---- daftar barang: 3 mode tampilan ---- */
 .items{display:grid;gap:12px}
@@ -421,7 +643,7 @@ td.act input{max-width:240px;padding:6px 8px;margin:3px 0 6px}
  header{padding:6px 10px;gap:4px 8px}
  header .brand{font-size:16px}
  header.hasnav .brand{display:none}
- header nav a{padding:7px 9px;font-size:14px}
+ header nav a{padding:7px 8px;font-size:14px}
  header .right button{padding:7px 10px;font-size:13px}
  .long,.who{display:none}
  .short{display:inline}
@@ -432,7 +654,7 @@ td.act input{max-width:240px;padding:6px 8px;margin:3px 0 6px}
  .toolbar .tabs{order:3;flex:1}
  .toolbar .views{order:4;margin-left:0;width:100%}
  .seg{display:flex}
- .seg a{flex:1;text-align:center;padding:7px 6px;font-size:13px}
+ .seg a{flex:1 0 auto;text-align:center;padding:7px 8px;font-size:13px}
  main{padding:10px 10px 40px}
  .detail{grid-template-columns:1fr}
  .items.daftar .bd{grid-template-columns:minmax(0,1fr);gap:2px;padding:6px 10px}
@@ -447,8 +669,23 @@ td.act input{max-width:240px;padding:6px 8px;margin:3px 0 6px}
  table.stack td::before{content:attr(data-l);font-weight:600;color:#566b82;text-align:left;flex:none}
  table.stack td.act{display:block;text-align:left}
  table.stack td.act::before{content:none}
- table.stack td.act:empty{display:none}
+ table.stack td.act:empty,table.stack td.fo:empty{display:none}
 }
+@media(max-width:400px){
+ header nav a{padding:7px 6px;font-size:13px}
+ header .right button{padding:7px 8px}
+ .seg a{padding:7px 6px}
+}
+'''
+
+SCRIPT = r'''
+(function(){
+function nz(v){v=(v||'').trim();var m=v.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/);if(m){return ('0'+m[1]).slice(-2)+'/'+('0'+m[2]).slice(-2)+'/'+m[3];}m=v.match(/^(\d{2})(\d{2})(\d{4})$/);if(m){return m[1]+'/'+m[2]+'/'+m[3];}return v;}
+document.addEventListener('focusout',function(e){var t=e.target;if(t&&t.hasAttribute&&t.hasAttribute('data-date')){t.value=nz(t.value);}});
+document.addEventListener('submit',function(e){var l=e.target.querySelectorAll?e.target.querySelectorAll('[data-date]'):[];for(var i=0;i<l.length;i++){l[i].value=nz(l[i].value);}},true);
+document.addEventListener('click',function(e){var b=e.target.closest?e.target.closest('[data-cal]'):null;if(!b){return;}var w=b.parentNode,t=w.querySelector('[data-date]'),p=w.querySelector('.pk');var m=nz(t.value).match(/^(\d{2})\/(\d{2})\/(\d{4})$/);p.value=m?m[3]+'-'+m[2]+'-'+m[1]:'';try{if(p.showPicker){p.showPicker();}else{p.focus();p.click();}}catch(x){p.focus();p.click();}});
+document.addEventListener('change',function(e){var p=e.target;if(p&&p.classList&&p.classList.contains('pk')){var m=p.value.match(/^(\d{4})-(\d{2})-(\d{2})$/);if(m){p.parentNode.querySelector('[data-date]').value=m[3]+'/'+m[2]+'/'+m[1];}}});
+})();
 '''
 
 
@@ -465,6 +702,7 @@ def page(r, title, content, toolbar='', width='narrow'):
                + link('/loans', 'Peminjaman', 'Pinjaman', path.startswith('/loans')))
         if u['role'] == 'admin':
             nav += link('/users', 'Pengguna', 'Pengguna', path.startswith('/users'))
+            nav += link('/settings', 'Pengaturan', 'Atur', path.startswith('/settings'))
         right = ('<span class="who"><span class="nm-user">' + esc(u['username']) + '</span><span class="tag">'
                  + esc(ROLES.get(u['role'], u['role'])) + '</span></span>' + form(r, '/logout', '', 'Keluar'))
     head = ('<header' + (' class="hasnav"' if u else '') + '><h2 class="brand">INVENTORY<span class="long"> CONTROL</span></h2><nav>' + nav
@@ -474,7 +712,9 @@ def page(r, title, content, toolbar='', width='narrow'):
                         '<meta name="viewport" content="width=device-width,initial-scale=1">'
                         '<title>' + esc(title) + ' - Inventory Control</title><style>' + CSS + '</style></head><body>'
                         '<div class="stick">' + head + toolbar + '</div>'
-                        '<main class="' + width + '">' + title_html + content + '</main></body></html>')
+                        '<main class="' + width + '">' + title_html + content + '</main>'
+                        '<footer class="foot">Inventory Control v' + APP_VERSION + '</footer>'
+                        '<script>' + SCRIPT + '</script></body></html>')
 
 
 # ---------------------------------------------------------------- login
@@ -532,13 +772,24 @@ def is_late(status, due, today):
 
 
 def initial(name):
-    """Huruf pertama nama barang, dipakai sebagai gambar pengganti jika belum ada foto (tanpa bergantung font emoji)."""
+    """Huruf pertama nama barang, dipakai sebagai gambar pengganti jika belum ada foto."""
     name = (name or '').strip()
     return esc(name[0].upper() if name else '?')
 
 
-def cat_tag(key):
-    return '<span class="tag">' + esc(CAT_LABELS.get(key, CAT_LABELS[FALLBACK_CAT])) + '</span>'
+def cat_tag(cl, key):
+    return '<span class="tag">' + esc(cl.get(key, cl.get(FALLBACK_CAT, 'Lainnya'))) + '</span>'
+
+
+def group_name(gm, key):
+    return gm[key]['name'] if key in gm else str(key)
+
+
+def tab_label(name):
+    m = _re.match(r'(?i)inventory\s+(.+)', name)
+    if m:
+        return '<span class="long">Inventory </span>' + esc(m.group(1))
+    return esc(name)
 
 
 def home_url(**kw):
@@ -546,7 +797,7 @@ def home_url(**kw):
     return '/' + ('?' + urlencode(kw) if kw else '')
 
 
-def item_card(i, hs, today):
+def item_card(i, hs, today, gm, cl, vs):
     iid = str(i['id'])
     avail = i['qty'] - i['held']
     late = any(is_late(h['status'], h['due'], today) for h in hs)
@@ -556,20 +807,23 @@ def item_card(i, hs, today):
         ph = '<span class="ic">' + initial(i['name']) + '</span>'
     hold_html = ''
     for h in hs:
-        line = (esc(h['who']) + ' - ' + esc(h['location']) + ' x' + str(h['qty'])
-                + ' (' + esc(STATUS.get(h['status'], h['status'])) + ', batas ' + esc(h['due']) + ')')
+        line = (esc(h['who']) + (' [' + esc(h['vname']) + ']' if h['vname'] else '') + ' - ' + esc(h['location']) + ' x' + str(h['qty'])
+                + ' (' + esc(STATUS.get(h['status'], h['status'])) + ', batas ' + esc(fmt_date(h['due'])) + ')')
         if is_late(h['status'], h['due'], today):
             line += ' <span class="late">TERLAMBAT</span>'
         hold_html += '<div class="muted">&#8627; ' + line + '</div>'
     brand = '<div class="muted">Merek: ' + esc(i['brand']) + '</div>' if i['brand'] else ''
+    var_html = ''
+    if vs:
+        var_html = '<div class="vts">' + ''.join('<span class="vt">' + esc(v['name']) + ' ' + str(v['qty'] - v['held']) + '/' + str(v['qty']) + '</span>' for v in vs) + '</div>'
     stock = ('<b class="stock' + (' zero' if avail <= 0 else '') + '">Tersedia: ' + str(avail)
              + ' dari ' + str(i['qty']) + '</b>' + (' <span class="late">TERLAMBAT</span>' if late else ''))
     return ('<div class="it"><a class="ph" href="/item/' + iid + '" aria-label="' + esc(i['name']) + '">' + ph + '</a>'
             + '<div class="bd">'
             + '<div class="c1"><a class="nm" href="/item/' + iid + '">' + esc(i['name']) + '</a>'
             + '<div class="meta"><span class="code">' + esc(i['code']) + '</span></div></div>'
-            + '<div class="c2 opt"><div class="tags"><span class="tag">' + esc(OWNERS.get(i['owner_type'], i['owner_type'])) + '</span> '
-            + cat_tag(i['category']) + '</div>' + brand
+            + '<div class="c2 opt"><div class="tags"><span class="tag">' + esc(group_name(gm, i['owner_type'])) + '</span> '
+            + cat_tag(cl, i['category']) + '</div>' + brand + var_html
             + '<div class="muted">Disimpan di: ' + esc(i['location']) + '</div>' + hold_html + '</div>'
             + '<div class="c3">' + stock + '</div>'
             + '<div class="c4 opt"><a class="btn" href="/item/' + iid + '">Detail</a></div>'
@@ -586,38 +840,44 @@ def home(r: Request, jenis: str = '', q: str = '', v: str = ''):
     if not u:
         return go('/login')
     today = datetime.date.today().isoformat()
-    jenis = jenis if jenis in OWNERS else ''
     if v in VIEWS:
         r.session['v'] = v
     view = r.session.get('v', 'besar')
     if view not in VIEWS:
         view = 'besar'
     q = clean(q, 80)
-    hits = [k for k, label in CAT_LABELS.items() if q.lower() in label.lower() or q.lower() == k.lower()] if q else []
-
-    def fetch(c, with_cat):
-        sql = ('SELECT i.*, COALESCE((SELECT SUM(l.qty) FROM loans l WHERE l.item_id=i.id AND l.status IN '
-               + ACTIVE_SQL + '),0) AS held FROM items i WHERE 1=1')
-        params = []
-        if jenis:
-            sql += ' AND i.owner_type=?'
-            params.append(jenis)
-        if q:
-            cond = 'i.name LIKE ? OR i.code LIKE ? OR i.location LIKE ? OR i.brand LIKE ?'
-            params += ['%' + q + '%'] * 4
-            if with_cat:
-                cond += ' OR i.category IN (' + ','.join('?' * len(hits)) + ')'
-                params += hits
-            sql += ' AND (' + cond + ')'
-        return c.execute(sql + ' ORDER BY i.id DESC', params).fetchall()
-    holders = {}
+    holders, vmap = {}, {}
     with db() as c:
-        rows = fetch(c, False)
+        glist, gm = get_groups(c)
+        cl = cat_labels(c)
+        jenis = jenis if jenis in gm else ''
+        hits = [k for k, label in cl.items() if q.lower() in label.lower() or q.lower() == k.lower()] if q else []
+
+        def fetch(with_cat):
+            sql = ('SELECT i.*, COALESCE((SELECT SUM(l.qty) FROM loans l WHERE l.item_id=i.id AND l.status IN '
+                   + ACTIVE_SQL + '),0) AS held FROM items i WHERE 1=1')
+            params = []
+            if jenis:
+                sql += ' AND i.owner_type=?'
+                params.append(jenis)
+            if q:
+                cond = 'i.name LIKE ? OR i.code LIKE ? OR i.location LIKE ? OR i.brand LIKE ? OR i.id IN (SELECT item_id FROM item_variants WHERE name LIKE ?)'
+                params += ['%' + q + '%'] * 5
+                if with_cat:
+                    cond += ' OR i.category IN (' + ','.join('?' * len(hits)) + ')'
+                    params += hits
+                sql += ' AND (' + cond + ')'
+            return c.execute(sql + ' ORDER BY i.id DESC', params).fetchall()
+        rows = fetch(False)
         if not rows and hits:          # kategori hanya cadangan: "piring" cukup mencari nama, "dapur" mencari kategori
-            rows = fetch(c, True)
+            rows = fetch(True)
+        for vr in c.execute('SELECT v.*, COALESCE((SELECT SUM(l.qty) FROM loans l WHERE l.variant_id=v.id AND l.status IN '
+                            + ACTIVE_SQL + '),0) AS held FROM item_variants v ORDER BY v.id'):
+            vmap.setdefault(vr['item_id'], []).append(vr)
         if is_staff(u):
-            for h in c.execute('SELECT l.item_id,l.qty,l.status,l.due,l.location,COALESCE(l.borrower,u.username) AS who '
-                               'FROM loans l JOIN users u ON u.id=l.user_id WHERE l.status IN ' + ACTIVE_SQL + ' ORDER BY l.id'):
+            for h in c.execute('SELECT l.item_id,l.qty,l.status,l.due,l.location,vv.name AS vname,COALESCE(l.borrower,u.username) AS who '
+                               'FROM loans l JOIN users u ON u.id=l.user_id LEFT JOIN item_variants vv ON vv.id=l.variant_id '
+                               'WHERE l.status IN ' + ACTIVE_SQL + ' ORDER BY l.id'):
                 holders.setdefault(h['item_id'], []).append(h)
 
     def tab(label, key):
@@ -629,16 +889,15 @@ def home(r: Request, jenis: str = '', q: str = '', v: str = ''):
         return '<a href="' + esc(home_url(v=key, jenis=jenis, q=q)) + '"' + on + '>' + esc(VIEWS[key]) + '</a>'
     toolbar = ('<div class="toolbar"><h1>Daftar Inventaris</h1>'
                + ('<a class="btn add" href="/item/new">+ Tambah<span class="long"> Barang</span></a>' if is_staff(u) else '')
-               + '<div class="seg tabs">' + tab('Semua', '')
-               + tab('<span class="long">Inventory </span>' + esc(GROUP_A_NAME), 'pribadi')
-               + tab('<span class="long">Inventory </span>' + esc(GROUP_B_NAME), 'gang') + '</div>'
-               + '<form class="search" method="get" action="/"><input type="search" name="q" placeholder="Cari nama, kode, kategori, lokasi" value="' + esc(q) + '">'
+               + '<div class="seg tabs">' + tab('Semua', '') + ''.join(tab(tab_label(g['name']), g['gkey']) for g in glist) + '</div>'
+               + '<form class="search" method="get" action="/"><input type="search" name="q" placeholder="Cari nama, kode, kategori, varian, lokasi" value="' + esc(q) + '">'
                + ('<input type="hidden" name="jenis" value="' + esc(jenis) + '">' if jenis else '')
                + '<button type="submit">Cari</button></form>'
                + '<div class="seg views">' + ''.join(vtab(k) for k in VIEWS) + '</div></div>')
     content = '<p class="muted">' + str(len(rows)) + ' barang' + (' - hasil pencarian "' + esc(q) + '"' if q else '') + '</p>'
     if rows:
-        content += '<div class="items ' + view + '">' + ''.join(item_card(i, holders.get(i['id'], []), today) for i in rows) + '</div>'
+        content += '<div class="items ' + view + '">' + ''.join(
+            item_card(i, holders.get(i['id'], []), today, gm, cl, vmap.get(i['id'], [])) for i in rows) + '</div>'
     else:
         content += '<div class="card">Belum ada barang yang cocok.</div>'
     return page(r, 'Daftar Inventaris', content, toolbar=toolbar, width='wide')
@@ -647,25 +906,37 @@ def home(r: Request, jenis: str = '', q: str = '', v: str = ''):
 def editor(r, i=None):
     u = current_user(r)
     admin = bool(u) and u['role'] == 'admin'
+    with db() as c:
+        glist, gm = get_groups(c)
+        cl = cat_labels(c)
+        vs = variants_for(c, i['id']) if i else []
 
     def val(k, default=''):
         return i[k] if i and i[k] is not None else default
-    cat_options = dict([('', 'Otomatis (disarankan)')] + list(CAT_LABELS.items()))
+    gopts = dict((g['gkey'], g['name']) for g in glist)
+    cat_options = dict([('', 'Otomatis (disarankan)')] + list(cl.items()))
     note = ('<p class="muted">Kode barang: <span class="code">' + esc(i['code']) + '</span> (dibuat otomatis, tidak berubah)</p>'
             if i else '<p class="muted">Kode barang dibuat otomatis setelah disimpan.</p>')
     fields = (note + field('name', 'Nama barang', val('name'))
               + '<label>Spesifikasi / deskripsi (boleh kosong)<textarea name="spec">' + esc(val('spec')) + '</textarea></label>'
               + field('brand', 'Merek/model (boleh kosong)', val('brand'), required=False)
-              + select_field('owner_type', 'Masuk ke inventory', OWNERS, val('owner_type', 'pribadi'))
+              + select_field('owner_type', 'Masuk ke inventory', gopts, val('owner_type', glist[0]['gkey'] if glist else ''))
               + select_field('category', 'Kategori', cat_options, val('category', ''))
-              + num_field('qty', 'Jumlah', val('qty', 1), 1, 100000)
-              + field('location', 'Lokasi simpan (boleh kosong)', '' if val('location') == 'Belum diisi' else val('location'), required=False))
+              + field('new_category', 'Atau tulis kategori baru (boleh kosong)', '', required=False, extra=' maxlength="40" placeholder="contoh: Alat Taman"'))
+    if vs:
+        fields += ('<p class="muted">Jumlah dihitung otomatis dari varian (' + str(i['qty']) + '). Ubah atau hapus varian di halaman detail barang.</p>')
+    else:
+        fields += num_field('qty', 'Jumlah', val('qty', 1), 1, 100000)
+    fields += ('<label>' + ('Tambah varian baru' if vs else 'Varian (boleh kosong)')
+               + '<textarea name="variants" placeholder="Baterai 2.0Ah | 1&#10;Baterai 4.0Ah | 1&#10;Baterai 5.0Ah | 1"></textarea></label>'
+               '<p class="muted">Satu varian per baris, dengan format: Nama | Jumlah. Jika diisi, jumlah barang dihitung otomatis dari semua varian.</p>')
+    fields += field('location', 'Lokasi simpan (boleh kosong)', '' if val('location') == 'Belum diisi' else val('location'), required=False)
     if admin:
         price_val = rupiah(i['price'])[3:] if i and i['price'] is not None else ''
-        fields += (field('buy_date', 'Tanggal pembelian (boleh kosong)', val('buy_date'), 'date', required=False)
+        fields += (date_field('buy_date', 'Tanggal pembelian (boleh kosong)', val('buy_date'), required=False)
                    + '<label>Harga beli, Rupiah (boleh kosong)<input name="price" type="text" inputmode="numeric" '
                      'placeholder="contoh: 1.500.000" value="' + esc(price_val) + '"></label>')
-    fields += '<label>Foto (maks 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label>'
+    fields += photo_field('photo', 'Foto (maks 2 MB)')
     action = '/item/' + str(i['id']) + '/save' if i else '/item/save'
     return page(r, 'Form Barang', '<div class="card">' + form(r, action, fields, 'Simpan', True) + '</div>')
 
@@ -686,7 +957,8 @@ def edit_item(r: Request, item_id: int):
     return editor(r, i)
 
 
-async def save_item(r, csrf_value, name, brand, location, spec, photo, owner_type, qty, category, buy_date, price, iid=None):
+async def save_item(r, csrf_value, name, brand, location, spec, photo, owner_type, qty, category, new_category,
+                    buy_date, price, variants_text, iid=None):
     u = require(r, staff=True)
     check_csrf(r, csrf_value)
     is_admin = u['role'] == 'admin'
@@ -695,66 +967,83 @@ async def save_item(r, csrf_value, name, brand, location, spec, photo, owner_typ
     spec = (spec or '').strip()[:1000]
     if not name:
         raise HTTPException(400, 'Nama barang wajib diisi')
-    if owner_type not in OWNERS:
-        raise HTTPException(400, 'Pilihan inventory tidak valid')
     category = (category or '').strip()
-    if category and category not in CAT_LABELS:
-        raise HTTPException(400, 'Kategori tidak valid')
-    cat = category or detect_category(name, spec)
-    qty = parse_int(qty, 1, 100000, 'Jumlah')
+    new_category = clean(new_category, 40)
+    vlist = parse_variants(variants_text)
     # tanggal & harga hanya diproses untuk admin; tim tidak bisa mengisi atau mengubahnya
     bd = parse_buy_date(buy_date) if is_admin else None
     pr = parse_price(price) if is_admin else None
-    filename = None
-    if photo and photo.filename:
-        raw = await photo.read(2097153)
-        if len(raw) > 2097152:
-            raise HTTPException(413, 'Foto maksimal 2 MB')
-        if raw.startswith(b'\xff\xd8\xff'):
-            ext = '.jpg'
-        elif raw.startswith(b'\x89PNG\r\n\x1a\n'):
-            ext = '.png'
-        elif raw.startswith(b'RIFF') and raw[8:12] == b'WEBP':
-            ext = '.webp'
-        else:
-            raise HTTPException(400, 'Format foto tidak didukung')
-        filename = secrets.token_hex(16) + ext
-        (DATA / 'photos' / filename).write_bytes(raw)
+    img = await read_image(photo, ITEM_PHOTO_MAX)
     with db() as c:
-        if iid is not None:
-            if not c.execute('SELECT id FROM items WHERE id=?', (iid,)).fetchone():
-                raise HTTPException(404)
-            held = c.execute('SELECT COALESCE(SUM(qty),0) FROM loans WHERE item_id=? AND status IN ' + ACTIVE_SQL, (iid,)).fetchone()[0]
-            if qty < held:
-                raise HTTPException(409, 'Jumlah total tidak boleh di bawah jumlah yang sedang dipinjam (' + str(held) + ')')
-            c.execute('UPDATE items SET name=?,brand=?,location=?,spec=?,owner_type=?,qty=?,category=? WHERE id=?',
-                      (name, brand, location, spec, owner_type, qty, cat, iid))
-            if is_admin:
-                c.execute('UPDATE items SET buy_date=?,price=? WHERE id=?', (bd, pr, iid))
-        else:
+        begin(c)
+        glist, gm = get_groups(c)
+        if owner_type not in gm:
+            raise HTTPException(400, 'Pilihan inventory tidak valid')
+        cl = cat_labels(c)
+        cat = None
+        if new_category:
+            cat = ensure_category(c, new_category)
+        elif category:
+            if category not in cl:
+                raise HTTPException(400, 'Kategori tidak valid')
+            cat = category
+        if iid is None:
+            if vlist:
+                qty_final = sum(q for _n, q in vlist)
+                if qty_final < 1:
+                    raise HTTPException(400, 'Jumlah total varian minimal 1')
+            else:
+                qty_final = parse_int(qty, 1, 100000, 'Jumlah')
+            if cat is None:
+                cat = detect_category(c, name, spec)
             try:
-                iid, _code = insert_item(c, name, brand, location, spec, owner_type, qty, cat, bd, pr)
+                iid, _code = insert_item(c, name, brand, location, spec, owner_type, gm[owner_type]['code'], qty_final, cat, bd, pr)
             except sqlite3.IntegrityError:
                 raise HTTPException(409, 'Kode barang bentrok, coba simpan ulang')
-        if filename:
-            c.execute('UPDATE items SET photo=? WHERE id=?', (filename, iid))
+            for vn, vq in vlist:
+                c.execute('INSERT INTO item_variants(item_id,name,qty) VALUES(?,?,?)', (iid, vn, vq))
+        else:
+            if not c.execute('SELECT id FROM items WHERE id=?', (iid,)).fetchone():
+                raise HTTPException(404)
+            if cat is None:
+                cat = detect_category(c, name, spec)
+            if vlist:
+                add_variants(c, iid, vlist)
+            has_var = c.execute('SELECT COUNT(*) FROM item_variants WHERE item_id=?', (iid,)).fetchone()[0] > 0
+            if has_var:
+                qty_final = c.execute('SELECT qty FROM items WHERE id=?', (iid,)).fetchone()[0]
+            else:
+                qty_final = parse_int(qty, 1, 100000, 'Jumlah')
+                held = held_item(c, iid)
+                if qty_final < held:
+                    raise HTTPException(409, 'Jumlah total tidak boleh di bawah jumlah yang sedang dipinjam (' + str(held) + ')')
+            c.execute('UPDATE items SET name=?,brand=?,location=?,spec=?,owner_type=?,qty=?,category=? WHERE id=?',
+                      (name, brand, location, spec, owner_type, qty_final, cat, iid))
+            if is_admin:
+                c.execute('UPDATE items SET buy_date=?,price=? WHERE id=?', (bd, pr, iid))
+        if img:
+            c.execute('UPDATE items SET photo=? WHERE id=?', (write_image('', img), iid))
     return go('/item/' + str(iid))
 
 
 @app.post('/item/save')
 async def create_item(r: Request, csrf_value: str = Form(..., alias='csrf'), name: str = Form(...),
                       brand: str = Form(''), location: str = Form(''), spec: str = Form(''),
-                      owner_type: str = Form('pribadi'), qty: str = Form('1'), category: str = Form(''),
-                      buy_date: str = Form(''), price: str = Form(''), photo: UploadFile = File(None)):
-    return await save_item(r, csrf_value, name, brand, location, spec, photo, owner_type, qty, category, buy_date, price)
+                      owner_type: str = Form(''), qty: str = Form('1'), category: str = Form(''),
+                      new_category: str = Form(''), buy_date: str = Form(''), price: str = Form(''),
+                      variants: str = Form(''), photo: UploadFile = File(None)):
+    return await save_item(r, csrf_value, name, brand, location, spec, photo, owner_type, qty, category, new_category,
+                           buy_date, price, variants)
 
 
 @app.post('/item/{item_id}/save')
 async def update_item(r: Request, item_id: int, csrf_value: str = Form(..., alias='csrf'), name: str = Form(...),
                       brand: str = Form(''), location: str = Form(''), spec: str = Form(''),
-                      owner_type: str = Form('pribadi'), qty: str = Form('1'), category: str = Form(''),
-                      buy_date: str = Form(''), price: str = Form(''), photo: UploadFile = File(None)):
-    return await save_item(r, csrf_value, name, brand, location, spec, photo, owner_type, qty, category, buy_date, price, item_id)
+                      owner_type: str = Form(''), qty: str = Form('1'), category: str = Form(''),
+                      new_category: str = Form(''), buy_date: str = Form(''), price: str = Form(''),
+                      variants: str = Form(''), photo: UploadFile = File(None)):
+    return await save_item(r, csrf_value, name, brand, location, spec, photo, owner_type, qty, category, new_category,
+                           buy_date, price, variants, item_id)
 
 
 @app.get('/photo/{item_id}')
@@ -768,6 +1057,64 @@ def photo(r: Request, item_id: int):
     if not path.exists():
         raise HTTPException(404)
     return FileResponse(path)
+
+
+@app.get('/loanphoto/{loan_id}')
+def loan_photo(r: Request, loan_id: int):
+    u = require(r)
+    with db() as c:
+        l = c.execute('SELECT user_id, photo FROM loans WHERE id=?', (loan_id,)).fetchone()
+    if not l or not l['photo']:
+        raise HTTPException(404)
+    if not (is_staff(u) or l['user_id'] == u['id']):
+        raise HTTPException(403, 'Tidak diizinkan')
+    path = DATA / 'photos' / Path(l['photo']).name
+    if not path.exists():
+        raise HTTPException(404)
+    return FileResponse(path)
+
+
+# ---------------------------------------------------------------- varian
+@app.post('/variant/{vid}/save')
+def variant_save(r: Request, vid: int, name: str = Form(...), qty: str = Form('1'), csrf_value: str = Form(..., alias='csrf')):
+    require(r, staff=True)
+    check_csrf(r, csrf_value)
+    name = clean(name, 80)
+    if not name:
+        raise HTTPException(400, 'Nama varian wajib diisi')
+    q = parse_int(qty, 0, 100000, 'Jumlah')
+    with db() as c:
+        begin(c)
+        v = c.execute('SELECT * FROM item_variants WHERE id=?', (vid,)).fetchone()
+        if not v:
+            raise HTTPException(404)
+        if c.execute('SELECT 1 FROM item_variants WHERE item_id=? AND lower(name)=lower(?) AND id<>?', (v['item_id'], name, vid)).fetchone():
+            raise HTTPException(409, 'Varian "' + name + '" sudah ada di barang ini')
+        held = held_variant(c, vid)
+        if q < held:
+            raise HTTPException(409, 'Jumlah varian tidak boleh di bawah jumlah yang sedang dipinjam (' + str(held) + ')')
+        c.execute('UPDATE item_variants SET name=?, qty=? WHERE id=?', (name, q, vid))
+        recalc_item_qty(c, v['item_id'])
+    return go('/item/' + str(v['item_id']))
+
+
+@app.post('/variant/{vid}/delete')
+def variant_delete(r: Request, vid: int, csrf_value: str = Form(..., alias='csrf')):
+    require(r, staff=True)
+    check_csrf(r, csrf_value)
+    with db() as c:
+        begin(c)
+        v = c.execute('SELECT * FROM item_variants WHERE id=?', (vid,)).fetchone()
+        if not v:
+            raise HTTPException(404)
+        if c.execute('SELECT COUNT(*) FROM loans WHERE variant_id=?', (vid,)).fetchone()[0]:
+            raise HTTPException(409, 'Varian ini sudah punya riwayat pinjam sehingga tidak bisa dihapus. Ubah jumlahnya menjadi 0 sebagai gantinya.')
+        c.execute('DELETE FROM item_variants WHERE id=?', (vid,))
+        if c.execute('SELECT COUNT(*) FROM item_variants WHERE item_id=?', (v['item_id'],)).fetchone()[0]:
+            recalc_item_qty(c, v['item_id'])
+        else:
+            c.execute('UPDATE items SET qty=1 WHERE id=?', (v['item_id'],))
+    return go('/item/' + str(v['item_id']))
 
 
 # ---------------------------------------------------------------- pinjaman
@@ -799,17 +1146,52 @@ def loan_actions(r, u, l):
     return out
 
 
-def create_loan(c, item_id, user_id, borrower, location, qty, start, due, note, status):
-    c.execute('BEGIN IMMEDIATE')
+def create_loan(c, item_id, variant_id, user_id, borrower, location, qty, start, due, note, status):
+    """Buat pinjaman. Memeriksa stok barang (dan stok varian bila barang punya varian)."""
+    begin(c)
     item = c.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
     if not item:
         raise HTTPException(404)
-    held = c.execute('SELECT COALESCE(SUM(qty),0) FROM loans WHERE item_id=? AND status IN ' + ACTIVE_SQL, (item_id,)).fetchone()[0]
-    avail = item['qty'] - held
+    vs = c.execute('SELECT * FROM item_variants WHERE item_id=?', (item_id,)).fetchall()
+    vid = None
+    if vs:
+        vm = dict((v['id'], v) for v in vs)
+        try:
+            vid = int(str(variant_id).strip())
+        except ValueError:
+            raise HTTPException(400, 'Pilih varian barang yang dipinjam')
+        if vid not in vm:
+            raise HTTPException(400, 'Varian tidak valid')
+        vavail = vm[vid]['qty'] - held_variant(c, vid)
+        if qty > vavail:
+            raise HTTPException(409, 'Stok varian "' + vm[vid]['name'] + '" tersedia hanya ' + str(vavail))
+    avail = item['qty'] - held_item(c, item_id)
     if qty > avail:
         raise HTTPException(409, 'Stok tersedia hanya ' + str(avail))
-    c.execute('INSERT INTO loans(item_id,user_id,borrower,location,qty,start,due,note,status,returned,lost) VALUES(?,?,?,?,?,?,?,?,?,?,0)',
-              (item_id, user_id, borrower, location, qty, start, due, note, status, ''))
+    return c.execute('INSERT INTO loans(item_id,variant_id,user_id,borrower,location,qty,start,due,note,status,returned,lost) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)',
+                     (item_id, vid, user_id, borrower, location, qty, start, due, note, status, '')).lastrowid
+
+
+def loan_form_fields(vrows, avail, record):
+    """Kolom form peminjaman (ajukan / catat langsung)."""
+    td = datetime.date.today().isoformat()
+    out = ''
+    if record:
+        out += field('borrower', 'Nama peminjam')
+    if vrows:
+        opts = dict((str(v['id']), v['name'] + ' (tersedia ' + str(v['qty'] - v['held']) + ')') for v in vrows if v['qty'] - v['held'] > 0)
+        out += select_field('variant', 'Varian yang dipinjam', opts, next(iter(opts), ''))
+        maxq = max(v['qty'] - v['held'] for v in vrows)
+    else:
+        maxq = avail
+    out += num_field('qty', 'Jumlah dipinjam', 1, 1, max(maxq, 1))
+    if not record:
+        out += field('borrower', 'Nama peminjam (boleh kosong, bawaan: nama akun Anda)', '', required=False, extra=' maxlength="80"')
+    out += field('location', 'Rumah / lokasi ' + ('barang saat ini' if record else 'penggunaan (contoh: A12)'))
+    out += date_field('start', 'Tanggal pinjam', td) + date_field('due', 'Target kembali', td)
+    out += field('note', ('Catatan' if record else 'Keperluan') + ' (boleh kosong)', '', required=False)
+    out += photo_field('loan_photo', 'Foto barang + peminjam (boleh kosong, maks 8 MB)')
+    return out
 
 
 @app.get('/item/{item_id}')
@@ -818,10 +1200,13 @@ def detail(r: Request, item_id: int):
     today = datetime.date.today().isoformat()
     with db() as c:
         i = c.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
-        rows = c.execute('SELECT l.*,COALESCE(l.borrower,u.username) AS who FROM loans l JOIN users u ON u.id=l.user_id '
-                         'WHERE l.item_id=? ORDER BY l.id DESC', (item_id,)).fetchall()
-    if not i:
-        raise HTTPException(404)
+        if not i:
+            raise HTTPException(404)
+        glist, gm = get_groups(c)
+        cl = cat_labels(c)
+        vrows = variants_for(c, item_id)
+        rows = c.execute('SELECT l.*, v.name AS vname, COALESCE(l.borrower,u.username) AS who FROM loans l JOIN users u ON u.id=l.user_id '
+                         'LEFT JOIN item_variants v ON v.id=l.variant_id WHERE l.item_id=? ORDER BY l.id DESC', (item_id,)).fetchall()
     held = sum(l['qty'] for l in rows if l['status'] in ACTIVE)
     avail = i['qty'] - held
     if i['photo']:
@@ -830,56 +1215,79 @@ def detail(r: Request, item_id: int):
         dph = '<span class="ic">' + initial(i['name']) + '</span>'
     info = ('<h2>' + esc(i['name']) + '</h2>'
             + '<p><span class="code">' + esc(i['code']) + '</span> <span class="tag">'
-            + esc(OWNERS.get(i['owner_type'], i['owner_type'])) + '</span> ' + cat_tag(i['category']) + '</p>'
+            + esc(group_name(gm, i['owner_type'])) + '</span> ' + cat_tag(cl, i['category']) + '</p>'
             + ('<p>Merek: ' + esc(i['brand']) + '</p>' if i['brand'] else '')
             + ('<p>Spesifikasi: ' + esc(i['spec']) + '</p>' if i['spec'] else '')
             + '<p>Disimpan di: ' + esc(i['location']) + '</p>'
             + '<p><b>Tersedia: ' + str(avail) + ' dari ' + str(i['qty']) + '</b></p>')
+    if vrows:
+        info += '<p><b>Varian</b></p><div>' + ''.join('<span class="vt">' + esc(v['name']) + ' ' + str(v['qty'] - v['held']) + '/' + str(v['qty']) + '</span>' for v in vrows) + '</div>'
     if u['role'] == 'admin':
-        info += ('<p class="muted">Tanggal beli: ' + (esc(i['buy_date']) if i['buy_date'] else 'belum diisi')
+        info += ('<p class="muted">Tanggal beli: ' + (esc(fmt_date(i['buy_date'])) if i['buy_date'] else 'belum diisi')
                  + ' | Harga beli: ' + (rupiah(i['price']) if i['price'] is not None else 'belum diisi') + '</p>')
     if is_staff(u):
         info += '<a class="btn" href="/item/' + str(item_id) + '/edit">Edit barang</a> '
     info += '<a class="btn alt" href="/">Kembali ke daftar</a>'
-    if avail > 0:
-        td = datetime.date.today().isoformat()
-        req_fields = (num_field('qty', 'Jumlah dipinjam', 1, 1, avail)
-                      + field('location', 'Rumah / lokasi penggunaan (contoh: A12)')
-                      + field('start', 'Tanggal pinjam', td, 'date') + field('due', 'Target kembali', td, 'date')
-                      + field('note', 'Keperluan (boleh kosong)', '', required=False))
-        info += '<details open><summary>Ajukan peminjaman</summary>' + form(r, '/item/' + str(item_id) + '/request', req_fields, 'Ajukan pinjam') + '</details>'
+    can_loan = (avail > 0) and (not vrows or any(v['qty'] - v['held'] > 0 for v in vrows))
+    if can_loan:
+        info += ('<details open><summary>Ajukan peminjaman</summary>'
+                 + form(r, '/item/' + str(item_id) + '/request', loan_form_fields(vrows, avail, False), 'Ajukan pinjam', True) + '</details>')
         if u['role'] == 'admin':
-            rec_fields = (field('borrower', 'Nama peminjam') + num_field('qty', 'Jumlah dipinjam', 1, 1, avail)
-                          + field('location', 'Rumah / lokasi barang saat ini')
-                          + field('start', 'Tanggal pinjam', td, 'date') + field('due', 'Target kembali', td, 'date')
-                          + field('note', 'Catatan (boleh kosong)', '', required=False))
             info += ('<details><summary>Catat pinjaman langsung (admin)</summary>'
-                     + form(r, '/item/' + str(item_id) + '/record', rec_fields, 'Catat sebagai sedang dipinjam') + '</details>')
+                     + form(r, '/item/' + str(item_id) + '/record', loan_form_fields(vrows, avail, True), 'Catat sebagai sedang dipinjam', True) + '</details>')
     else:
         info += '<p class="muted">Semua stok sedang dipinjam.</p>'
     content = '<div class="card"><div class="detail"><div class="dph">' + dph + '</div><div class="info">' + info + '</div></div></div>'
+    if is_staff(u):
+        vm = ''
+        for v in vrows:
+            vf = ('<div class="row2">' + field('name', 'Nama varian', v['name'], extra=' maxlength="80"') + num_field('qty', 'Jumlah', v['qty'], 0, 100000) + '</div>')
+            vm += ('<div class="card"><span class="muted">Dipinjam ' + str(v['held']) + ' dari ' + str(v['qty']) + '</span>'
+                   + form(r, '/variant/' + str(v['id']) + '/save', vf, 'Simpan varian')
+                   + form(r, '/variant/' + str(v['id']) + '/delete', '', 'Hapus varian').replace('<button type="submit">', '<button type="submit" class="danger">') + '</div>')
+        addf = ('<label>Tambah varian (satu per baris: Nama | Jumlah)<textarea name="variants" required placeholder="Baterai 2.0Ah | 1&#10;Baterai 4.0Ah | 1"></textarea></label>')
+        content += ('<details><summary>Kelola varian' + (' (' + str(len(vrows)) + ')' if vrows else '') + '</summary>' + vm
+                    + '<div class="card">' + form(r, '/item/' + str(item_id) + '/variants/add', addf, 'Tambah varian') + '</div></details>')
     visible = rows if is_staff(u) else [l for l in rows if l['user_id'] == u['id']]
     content += '<h3>' + ('Riwayat dan posisi barang' if is_staff(u) else 'Pinjaman Anda untuk barang ini') + '</h3>'
     if not visible:
         content += '<div class="card muted">Belum ada riwayat.</div>'
     for l in visible:
-        line = (esc(l['who']) + ' - ' + esc(l['location']) + ' x' + str(l['qty']) + ' | ' + esc(l['start']) + ' &rarr; ' + esc(l['due'])
-                + ' | ' + esc(STATUS.get(l['status'], l['status'])))
+        line = (esc(l['who']) + (' [' + esc(l['vname']) + ']' if l['vname'] else '') + ' - ' + esc(l['location']) + ' x' + str(l['qty'])
+                + ' | ' + esc(fmt_date(l['start'])) + ' &rarr; ' + esc(fmt_date(l['due'])) + ' | ' + esc(STATUS.get(l['status'], l['status'])))
         if is_late(l['status'], l['due'], today):
             line += ' <span class="late">TERLAMBAT</span>'
         if l['returned']:
-            line += ' | kembali ' + esc(l['returned'])
+            line += ' | kembali ' + esc(fmt_date(l['returned']))
         if l['lost']:
             line += ' | hilang/rusak ' + str(l['lost'])
         if l['note']:
             line += '<br><span class="muted">' + esc(l['note']) + '</span>'
+        if l['photo']:
+            line += '<a href="/loanphoto/' + str(l['id']) + '"><img class="lp" loading="lazy" alt="Foto peminjaman" src="/loanphoto/' + str(l['id']) + '"></a>'
         content += '<div class="card">' + line + loan_actions(r, u, l) + '</div>'
     return page(r, 'Detail Barang', content, width='mid')
 
 
+@app.post('/item/{item_id}/variants/add')
+def variants_add(r: Request, item_id: int, variants: str = Form(''), csrf_value: str = Form(..., alias='csrf')):
+    require(r, staff=True)
+    check_csrf(r, csrf_value)
+    vlist = parse_variants(variants)
+    if not vlist:
+        raise HTTPException(400, 'Tulis minimal satu varian (format: Nama | Jumlah)')
+    with db() as c:
+        begin(c)
+        if not c.execute('SELECT id FROM items WHERE id=?', (item_id,)).fetchone():
+            raise HTTPException(404)
+        add_variants(c, item_id, vlist)
+    return go('/item/' + str(item_id))
+
+
 @app.post('/item/{item_id}/request')
-def request_loan(r: Request, item_id: int, start: str = Form(...), due: str = Form(...), location: str = Form(...),
-                 qty: str = Form('1'), note: str = Form(''), csrf_value: str = Form(..., alias='csrf')):
+async def request_loan(r: Request, item_id: int, start: str = Form(''), due: str = Form(''), location: str = Form(...),
+                       qty: str = Form('1'), note: str = Form(''), variant: str = Form(''), borrower: str = Form(''),
+                       loan_photo: UploadFile = File(None), csrf_value: str = Form(..., alias='csrf')):
     u = require(r)
     check_csrf(r, csrf_value)
     start, due = parse_dates(start, due)
@@ -887,23 +1295,31 @@ def request_loan(r: Request, item_id: int, start: str = Form(...), due: str = Fo
     location = clean(location)
     if not location:
         raise HTTPException(400, 'Rumah / lokasi wajib diisi')
+    img = await read_image(loan_photo, LOAN_PHOTO_MAX)
+    who = clean(borrower, 80) or u['username']
     with db() as c:
-        create_loan(c, item_id, u['id'], u['username'], location, qty, start, due, clean(note, 300), 'pending')
+        lid = create_loan(c, item_id, variant, u['id'], who, location, qty, start, due, clean(note, 300), 'pending')
+        if img:
+            c.execute('UPDATE loans SET photo=? WHERE id=?', (write_image('loan_', img), lid))
     return go('/item/' + str(item_id))
 
 
 @app.post('/item/{item_id}/record')
-def record_loan(r: Request, item_id: int, borrower: str = Form(...), start: str = Form(...), due: str = Form(...),
-                location: str = Form(...), qty: str = Form('1'), note: str = Form(''), csrf_value: str = Form(..., alias='csrf')):
+async def record_loan(r: Request, item_id: int, borrower: str = Form(...), start: str = Form(''), due: str = Form(''),
+                      location: str = Form(...), qty: str = Form('1'), note: str = Form(''), variant: str = Form(''),
+                      loan_photo: UploadFile = File(None), csrf_value: str = Form(..., alias='csrf')):
     u = require(r, admin=True)
     check_csrf(r, csrf_value)
     start, due = parse_dates(start, due)
     qty = parse_int(qty, 1, 100000, 'Jumlah')
-    borrower, location = clean(borrower), clean(location)
+    borrower, location = clean(borrower, 80), clean(location)
     if not borrower or not location:
         raise HTTPException(400, 'Nama peminjam dan lokasi wajib diisi')
+    img = await read_image(loan_photo, LOAN_PHOTO_MAX)
     with db() as c:
-        create_loan(c, item_id, u['id'], borrower, location, qty, start, due, clean(note, 300), 'approved')
+        lid = create_loan(c, item_id, variant, u['id'], borrower, location, qty, start, due, clean(note, 300), 'approved')
+        if img:
+            c.execute('UPDATE loans SET photo=? WHERE id=?', (write_image('loan_', img), lid))
     return go('/item/' + str(item_id))
 
 
@@ -911,8 +1327,8 @@ def record_loan(r: Request, item_id: int, borrower: str = Form(...), start: str 
 def loans(r: Request):
     u = require(r)
     today = datetime.date.today().isoformat()
-    sql = ('SELECT l.*,i.name,i.code,COALESCE(l.borrower,u.username) AS who FROM loans l '
-           'JOIN items i ON i.id=l.item_id JOIN users u ON u.id=l.user_id ')
+    sql = ('SELECT l.*,i.name,i.code,vv.name AS vname,COALESCE(l.borrower,u.username) AS who FROM loans l '
+           'JOIN items i ON i.id=l.item_id JOIN users u ON u.id=l.user_id LEFT JOIN item_variants vv ON vv.id=l.variant_id ')
     params = ()
     if not is_staff(u):
         sql += 'WHERE l.user_id=? '
@@ -926,21 +1342,25 @@ def loans(r: Request):
 
     def table(items):
         out = ('<div class="scroll"><table class="stack"><thead><tr><th>Barang</th><th>Peminjam</th><th>Lokasi</th><th>Jml</th>'
-               '<th>Mulai</th><th>Target</th><th>Status</th><th>Aksi</th></tr></thead><tbody>')
+               '<th>Mulai</th><th>Target</th><th>Status</th><th>Foto</th><th>Aksi</th></tr></thead><tbody>')
         for l in items:
             st = esc(STATUS.get(l['status'], l['status']))
             if is_late(l['status'], l['due'], today):
                 st += ' <span class="late">TERLAMBAT</span>'
             if l['lost']:
                 st += ' (hilang/rusak ' + str(l['lost']) + ')'
-            out += ('<tr><td data-l="Barang"><span><a href="/item/' + str(l['item_id']) + '">' + esc(l['name']) + '</a><br><span class="muted">'
-                    + esc(l['code']) + '</span></span></td>'
+            lph = ('<a href="/loanphoto/' + str(l['id']) + '"><img class="lt" loading="lazy" alt="Foto peminjaman" src="/loanphoto/' + str(l['id']) + '"></a>'
+                   if l['photo'] else '')
+            out += ('<tr><td data-l="Barang"><span><a href="/item/' + str(l['item_id']) + '">' + esc(l['name']) + '</a>'
+                    + (' <span class="vt">' + esc(l['vname']) + '</span>' if l['vname'] else '')
+                    + '<br><span class="muted">' + esc(l['code']) + '</span></span></td>'
                     + '<td data-l="Peminjam">' + esc(l['who']) + '</td>'
                     + '<td data-l="Lokasi">' + esc(l['location']) + '</td>'
                     + '<td data-l="Jumlah">' + str(l['qty']) + '</td>'
-                    + '<td data-l="Mulai">' + esc(l['start']) + '</td>'
-                    + '<td data-l="Target">' + esc(l['due']) + '</td>'
+                    + '<td data-l="Mulai">' + esc(fmt_date(l['start'])) + '</td>'
+                    + '<td data-l="Target">' + esc(fmt_date(l['due'])) + '</td>'
                     + '<td data-l="Status"><span>' + st + '</span></td>'
+                    + '<td data-l="Foto" class="fo">' + lph + '</td>'
                     + '<td class="act">' + loan_actions(r, u, l) + '</td></tr>')
         return out + '</tbody></table></div>'
     content = '<h3>Sedang dipinjam / menunggu</h3>' + (table(active) if active else '<div class="card muted">Tidak ada.</div>')
@@ -954,7 +1374,7 @@ def loan_action(r: Request, loan_id: int, action: str, csrf_value: str = Form(..
     u = require(r)
     check_csrf(r, csrf_value)
     with db() as c:
-        c.execute('BEGIN IMMEDIATE')
+        begin(c)
         l = c.execute('SELECT * FROM loans WHERE id=?', (loan_id,)).fetchone()
         if not l:
             raise HTTPException(404)
@@ -980,6 +1400,8 @@ def loan_action(r: Request, loan_id: int, action: str, csrf_value: str = Form(..
                       (new, datetime.date.today().isoformat(), n_lost, merged, loan_id))
             if n_lost:
                 c.execute('UPDATE items SET qty=qty-? WHERE id=?', (n_lost, l['item_id']))
+                if l['variant_id']:
+                    c.execute('UPDATE item_variants SET qty=qty-? WHERE id=?', (n_lost, l['variant_id']))
         else:
             c.execute('UPDATE loans SET status=? WHERE id=?', (new, loan_id))
     return go('/loans')
@@ -1031,6 +1453,176 @@ def change_role(r: Request, user_id: int, role: str = Form(...), csrf_value: str
             raise HTTPException(404)
         c.execute('UPDATE users SET role=? WHERE id=?', (role, user_id))
     return go('/users')
+
+
+# ---------------------------------------------------------------- pengaturan: inventory (grup) + kategori
+def clean_gcode(v):
+    code = _re.sub(r'[^A-Z0-9]', '', (v or '').upper())
+    if not 2 <= len(code) <= 4:
+        raise HTTPException(400, 'Kode inventory harus 2 sampai 4 huruf atau angka (contoh: ZL)')
+    return code
+
+
+def clean_gname(v):
+    name = clean(v, 40)
+    if not name:
+        raise HTTPException(400, 'Nama inventory wajib diisi')
+    return name
+
+
+@app.get('/settings')
+def settings(r: Request):
+    require(r, admin=True)
+    with db() as c:
+        glist, gm = get_groups(c)
+        gcount = dict((row[0], row[1]) for row in c.execute('SELECT owner_type, COUNT(*) FROM items GROUP BY owner_type'))
+        cats = c.execute("SELECT * FROM inv_categories ORDER BY CASE code WHEN 'LNN' THEN 1 ELSE 0 END, name COLLATE NOCASE").fetchall()
+        ccount = dict((row[0], row[1]) for row in c.execute('SELECT category, COUNT(*) FROM items GROUP BY category'))
+    content = ('<h3>Inventory</h3><p class="muted">Tambah inventory sebanyak yang dibutuhkan. Perubahan langsung berlaku, tanpa restart. '
+               'Mengubah kode hanya berlaku untuk barang baru. Kode barang lama tidak berubah.</p>')
+    for g in glist:
+        n = gcount.get(g['gkey'], 0)
+        f = '<div class="row2">' + field('name', 'Nama inventory', g['name'], extra=' maxlength="40"') + field('code', 'Kode (2-4 huruf/angka)', g['code'], extra=' maxlength="4"') + '</div>'
+        card = ('<div class="card"><span class="muted">' + str(n) + ' barang</span>' + form(r, '/settings/group/' + str(g['id']) + '/save', f, 'Simpan'))
+        if n == 0 and len(glist) > 1:
+            card += form(r, '/settings/group/' + str(g['id']) + '/delete', '', 'Hapus inventory').replace('<button type="submit">', '<button type="submit" class="danger">')
+        else:
+            card += '<p class="muted">' + ('Tidak bisa dihapus: masih ada barang.' if n else 'Tidak bisa dihapus: minimal harus ada satu inventory.') + '</p>'
+        content += card + '</div>'
+    af = '<div class="row2">' + field('name', 'Nama inventory baru', extra=' maxlength="40" placeholder="contoh: Inventory Kantor"') + field('code', 'Kode (2-4 huruf/angka)', extra=' maxlength="4" placeholder="KT"') + '</div>'
+    content += '<div class="card"><b>Tambah inventory</b>' + form(r, '/settings/group/add', af, 'Tambah inventory') + '</div>'
+    content += ('<h3>Kategori</h3><p class="muted">Kata kunci dipakai untuk menebak kategori dari nama barang (pisahkan dengan koma). '
+                'Kategori baru juga bisa ditulis langsung di form barang.</p>')
+    for ct in cats:
+        n = ccount.get(ct['code'], 0)
+        f = '<div class="row2">' + field('name', 'Nama kategori', ct['name'], extra=' maxlength="40"')
+        if ct['code'] != FALLBACK_CAT:
+            f += field('keywords', 'Kata kunci (pisahkan dengan koma)', ct['keywords'], required=False, extra=' maxlength="400"')
+        f += '</div>'
+        card = ('<div class="card"><span class="code">' + esc(ct['code']) + '</span> <span class="muted">' + str(n) + ' barang'
+                + (' | bawaan' if ct['builtin'] else '') + '</span>' + form(r, '/settings/category/' + esc(ct['code']) + '/save', f, 'Simpan'))
+        if not ct['builtin'] and n == 0:
+            card += form(r, '/settings/category/' + esc(ct['code']) + '/delete', '', 'Hapus kategori').replace('<button type="submit">', '<button type="submit" class="danger">')
+        elif not ct['builtin']:
+            card += '<p class="muted">Tidak bisa dihapus: masih dipakai ' + str(n) + ' barang.</p>'
+        content += card + '</div>'
+    cf = ('<div class="row2">' + field('name', 'Nama kategori baru', extra=' maxlength="40" placeholder="contoh: Alat Taman"')
+          + field('keywords', 'Kata kunci (boleh kosong)', '', required=False, extra=' maxlength="400" placeholder="contoh: sekop, cangkul, selang"')
+          + field('code', 'Kode (boleh kosong = otomatis)', '', required=False, extra=' maxlength="4"') + '</div>')
+    content += '<div class="card"><b>Tambah kategori</b>' + form(r, '/settings/category/add', cf, 'Tambah kategori') + '</div>'
+    return page(r, 'Pengaturan', content, width='mid')
+
+
+@app.post('/settings/group/add')
+def group_add(r: Request, name: str = Form(...), code: str = Form(...), csrf_value: str = Form(..., alias='csrf')):
+    require(r, admin=True)
+    check_csrf(r, csrf_value)
+    name, code = clean_gname(name), clean_gcode(code)
+    with db() as c:
+        begin(c)
+        if c.execute('SELECT 1 FROM inv_groups WHERE code=?', (code,)).fetchone():
+            raise HTTPException(409, 'Kode "' + code + '" sudah dipakai inventory lain')
+        if c.execute('SELECT 1 FROM inv_groups WHERE lower(name)=lower(?)', (name,)).fetchone():
+            raise HTTPException(409, 'Nama inventory "' + name + '" sudah ada')
+        pos = c.execute('SELECT COALESCE(MAX(pos),0)+10 FROM inv_groups').fetchone()[0]
+        c.execute('INSERT INTO inv_groups(gkey,name,code,pos) VALUES(?,?,?,?)', ('g' + secrets.token_hex(3), name, code, pos))
+    return go('/settings')
+
+
+@app.post('/settings/group/{gid}/save')
+def group_save(r: Request, gid: int, name: str = Form(...), code: str = Form(...), csrf_value: str = Form(..., alias='csrf')):
+    require(r, admin=True)
+    check_csrf(r, csrf_value)
+    name, code = clean_gname(name), clean_gcode(code)
+    with db() as c:
+        begin(c)
+        if not c.execute('SELECT 1 FROM inv_groups WHERE id=?', (gid,)).fetchone():
+            raise HTTPException(404)
+        if c.execute('SELECT 1 FROM inv_groups WHERE code=? AND id<>?', (code, gid)).fetchone():
+            raise HTTPException(409, 'Kode "' + code + '" sudah dipakai inventory lain')
+        if c.execute('SELECT 1 FROM inv_groups WHERE lower(name)=lower(?) AND id<>?', (name, gid)).fetchone():
+            raise HTTPException(409, 'Nama inventory "' + name + '" sudah ada')
+        c.execute('UPDATE inv_groups SET name=?, code=? WHERE id=?', (name, code, gid))
+    return go('/settings')
+
+
+@app.post('/settings/group/{gid}/delete')
+def group_delete(r: Request, gid: int, csrf_value: str = Form(..., alias='csrf')):
+    require(r, admin=True)
+    check_csrf(r, csrf_value)
+    with db() as c:
+        begin(c)
+        g = c.execute('SELECT * FROM inv_groups WHERE id=?', (gid,)).fetchone()
+        if not g:
+            raise HTTPException(404)
+        n = c.execute('SELECT COUNT(*) FROM items WHERE owner_type=?', (g['gkey'],)).fetchone()[0]
+        if n:
+            raise HTTPException(409, 'Inventory ini masih berisi ' + str(n) + ' barang, tidak bisa dihapus')
+        if c.execute('SELECT COUNT(*) FROM inv_groups').fetchone()[0] <= 1:
+            raise HTTPException(409, 'Minimal harus ada satu inventory')
+        c.execute('DELETE FROM inv_groups WHERE id=?', (gid,))
+    return go('/settings')
+
+
+@app.post('/settings/category/add')
+def category_add(r: Request, name: str = Form(...), keywords: str = Form(''), code: str = Form(''), csrf_value: str = Form(..., alias='csrf')):
+    require(r, admin=True)
+    check_csrf(r, csrf_value)
+    name = clean(name, 40)
+    if not name:
+        raise HTTPException(400, 'Nama kategori wajib diisi')
+    code = _re.sub(r'[^A-Z0-9]', '', (code or '').upper())
+    if code and not 2 <= len(code) <= 4:
+        raise HTTPException(400, 'Kode kategori harus 2 sampai 4 huruf atau angka, atau kosongkan agar dibuat otomatis')
+    with db() as c:
+        begin(c)
+        if c.execute('SELECT 1 FROM inv_categories WHERE lower(name)=lower(?)', (name,)).fetchone():
+            raise HTTPException(409, 'Kategori "' + name + '" sudah ada')
+        if code:
+            if c.execute('SELECT 1 FROM inv_categories WHERE code=?', (code,)).fetchone():
+                raise HTTPException(409, 'Kode "' + code + '" sudah dipakai kategori lain')
+        else:
+            code = make_cat_code(c, name)
+        pos = c.execute('SELECT COALESCE(MIN(pos),0)-1 FROM inv_categories').fetchone()[0]
+        c.execute('INSERT INTO inv_categories(code,name,keywords,builtin,pos) VALUES(?,?,?,0,?)', (code, name, clean(keywords, 400) or _norm(name), pos))
+    return go('/settings')
+
+
+@app.post('/settings/category/{code}/save')
+def category_save(r: Request, code: str, name: str = Form(...), keywords: str = Form(None), csrf_value: str = Form(..., alias='csrf')):
+    require(r, admin=True)
+    check_csrf(r, csrf_value)
+    name = clean(name, 40)
+    if not name:
+        raise HTTPException(400, 'Nama kategori wajib diisi')
+    with db() as c:
+        begin(c)
+        ct = c.execute('SELECT * FROM inv_categories WHERE code=?', (code,)).fetchone()
+        if not ct:
+            raise HTTPException(404)
+        if c.execute('SELECT 1 FROM inv_categories WHERE lower(name)=lower(?) AND code<>?', (name, code)).fetchone():
+            raise HTTPException(409, 'Kategori "' + name + '" sudah ada')
+        kw = ct['keywords'] if keywords is None else clean(keywords, 400)
+        c.execute('UPDATE inv_categories SET name=?, keywords=? WHERE code=?', (name, kw, code))
+    return go('/settings')
+
+
+@app.post('/settings/category/{code}/delete')
+def category_delete(r: Request, code: str, csrf_value: str = Form(..., alias='csrf')):
+    require(r, admin=True)
+    check_csrf(r, csrf_value)
+    with db() as c:
+        begin(c)
+        ct = c.execute('SELECT * FROM inv_categories WHERE code=?', (code,)).fetchone()
+        if not ct:
+            raise HTTPException(404)
+        if ct['builtin']:
+            raise HTTPException(409, 'Kategori bawaan tidak bisa dihapus (nama dan kata kuncinya bisa diubah)')
+        n = c.execute('SELECT COUNT(*) FROM items WHERE category=?', (code,)).fetchone()[0]
+        if n:
+            raise HTTPException(409, 'Kategori ini masih dipakai ' + str(n) + ' barang, tidak bisa dihapus')
+        c.execute('DELETE FROM inv_categories WHERE code=?', (code,))
+    return go('/settings')
 
 
 # ===== Home Assistant Ingress compatibility (dipakai hanya jika dijalankan sebagai add-on HA) =====
