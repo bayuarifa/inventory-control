@@ -1,0 +1,40 @@
+name: "Inventory Control"
+version: "1.0.0"
+slug: "inventory_control"
+description: "Inventory Control - inventaris dan peminjaman barang"
+url: "https://github.com/bayuarifa/inventory-control"
+
+arch:
+  - amd64
+
+startup: application
+boot: auto
+init: false
+
+ingress: true
+ingress_port: 8000
+ingress_stream: false
+
+panel_icon: mdi:warehouse
+panel_title: "Inventory Control"
+panel_admin: false
+
+ports:
+  8000/tcp: 8090
+
+ports_description:
+  8000/tcp: "Inventory Control Web Interface"
+
+webui: "http://[HOST]:[PORT:8000]"
+
+options:
+  group_a_name: "ZLINK"
+  group_a_code: "ZL"
+  group_b_name: "Gang"
+  group_b_code: "GG"
+
+schema:
+  group_a_name: str
+  group_a_code: str
+  group_b_name: str
+  group_b_code: str
