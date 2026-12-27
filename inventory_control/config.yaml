@@ -1,5 +1,5 @@
 name: "Inventory Control"
-version: "1.1.0"
+version: "1.2.0"
 slug: "inventory_control"
 description: "Inventory Control - inventaris dan peminjaman barang"
 url: "https://github.com/bayuarifa/inventory-control"
