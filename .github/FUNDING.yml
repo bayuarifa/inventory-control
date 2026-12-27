@@ -1,1 +1,11 @@
+# Simpan file ini di GitHub dengan nama persis:  .github/FUNDING.yml
+# (di dalam folder ".github" di tingkat paling atas repository, pada branch utama).
+#
+# Sebelum diunggah, ganti USERNAME-SAWERIA-ANDA dengan username Saweria Anda.
+# Tautan donasi harus berupa alamat lengkap yang diawali https://
+custom: ["https://saweria.co/USERNAME-SAWERIA-ANDA"]
 
+# Jika suatu hari Anda juga punya akun Ko-fi atau Buy Me a Coffee, hapus tanda # di bawah
+# dan ganti dengan username Anda (GitHub mendukung kedua platform ini secara langsung).
+# ko_fi: USERNAME-KOFI-ANDA
+# buy_me_a_coffee: USERNAME-BMC-ANDA
