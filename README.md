@@ -268,7 +268,7 @@ Laporan masalah dan saran fitur bisa dikirim lewat tab **Issues** di repository 
 Inventory Control gratis dan dikembangkan di waktu luang. Jika aplikasi ini membantu Anda, dukungan sekecil apa pun sangat berarti untuk perbaikan dan fitur berikutnya.
 
 <!-- GANTI "USERNAME-SAWERIA-ANDA" dengan username Saweria Anda sebelum mengunggah file ini. -->
-**[Traktir lewat Saweria](https://saweria.co/USERNAME-SAWERIA-ANDA)**
+**[Traktir lewat Saweria](https://saweria.co/bayuaziz)**
 
 Cara lain yang juga sangat membantu:
 
