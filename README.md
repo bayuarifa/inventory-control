@@ -6,7 +6,7 @@
 
 Inventory Control adalah aplikasi web untuk mengelola inventaris dan peminjaman barang: siapa meminjam apa, dibawa ke rumah mana, kapan harus kembali, dan berapa yang hilang atau rusak. Cocok untuk rumah, tim kecil, dan aset bersama lingkungan seperti RT atau gang. Dibuat supaya mudah dipakai orang yang tidak terbiasa dengan aplikasi: satu kartu di dashboard untuk membuka, satu tombol untuk meminjam, dan satu tombol untuk kembali.
 
-Versi saat ini: **1.3.0**. Riwayat perubahan ada di [CHANGELOG](inventory_control/CHANGELOG.md).
+Versi saat ini: **1.4.0**. Riwayat perubahan ada di [CHANGELOG](inventory_control/CHANGELOG.md).
 
 ## Dokumentasi lengkap
 
@@ -16,9 +16,10 @@ Panduan pasang, pakai, dan pemecahan masalah ada di **[inventory_control/DOCS.md
 
 - **Banyak inventory** dengan nama dan kode yang bisa diatur sendiri, tanpa restart.
 - **Kode barang otomatis** dengan format `KODE-KATEGORI-URUT`, contoh `IN-MSN-001`, dan kategori yang ditebak dari nama barang. Kategori buatan sendiri juga bisa.
-- **Varian barang** dengan stok masing-masing, misalnya satu bor cordless dengan tiga baterai berbeda.
+- **Varian barang** dengan stok, foto, harga beli per unit, dan tanggal beli masing-masing. Misalnya satu bor dengan versi 12V dan 48V yang bentuknya berbeda. Satu baris per varian.
+- **Galeri foto yang bisa digeser** di halaman detail, seperti di marketplace: foto barang, lalu foto tiap varian.
 - **Peminjaman lengkap:** jumlah, varian, nama peminjam, lokasi, tanggal, dan foto. Stok ditahan otomatis, pinjaman yang telat ditandai, dan barang hilang atau rusak tercatat.
-- **Tiga peran** (Admin, Tim Internal, Warga) dengan login sendiri.
+- **Tiga peran** (Admin, Tim Internal, Warga) dengan login sendiri. Harga dan tanggal beli hanya terlihat oleh admin.
 - **Tampilan menyesuaikan layar:** layar penuh di laptop, rapi di HP, dengan menu yang tetap di atas.
 - **Tombol "Kembali ke Dashboard"** untuk dibuka dari kartu dashboard Home Assistant.
 - **Data tetap milik Anda:** disimpan di database SQLite lokal, tanpa layanan cloud.
@@ -80,8 +81,10 @@ Stack: Python, FastAPI, Uvicorn, SQLite, dan sedikit JavaScript murni. Docker me
 inventory-control/
   README.md                    halaman ini
   LICENSE
+  saweria-rp.svg               gambar tombol donasi
   repository.yaml              identitas repository untuk Home Assistant
   docker-compose.yml           cara menjalankan lewat Docker biasa
+  .github/FUNDING.yml          tombol Sponsor di GitHub
   inventory_control/
     README.md                  pengantar singkat di toko app
     DOCS.md                    dokumentasi (tab Documentation)
@@ -105,7 +108,7 @@ DATA_DIR=./data uvicorn app:app --host 0.0.0.0 --port 8000
 | `DATA_DIR` | `/data` | Folder database dan foto. |
 | `COOKIE_SECURE` | `false` | Ganti `true` jika aplikasi diakses lewat HTTPS. |
 
-Isi `DATA_DIR`: `inventory.db` (database), folder `photos` (foto barang dan foto peminjaman), dan `session.key` (kunci sesi login). Port bawaan add-on adalah `8090`.
+Isi `DATA_DIR`: `inventory.db` (database), folder `photos` (foto barang, foto varian, dan foto peminjaman), dan `session.key` (kunci sesi login). Port bawaan add-on adalah `8090`.
 
 Setiap kali mengganti `app.py`, naikkan `version` di `config.yaml`. Home Assistant hanya membangun ulang app jika nomor versinya naik. Catat perubahannya di `inventory_control/CHANGELOG.md`.
 
