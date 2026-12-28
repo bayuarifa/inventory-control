@@ -2,6 +2,28 @@
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/). Versi terbaru di atas.
 
+## 1.4.0
+
+Varian barang kini lebih lengkap. Semua data lama tetap aman.
+
+**Perhatian saat memperbarui:**
+- Aplikasi menambah tiga kolom baru di tabel varian (foto, harga beli, tanggal beli). Data lama tidak diubah. Kembali ke versi lama setelah update hanya aman lewat pemulihan backup. Buat backup dulu.
+- Harga dan tanggal beli yang sudah Anda isi di barang **tidak dipindahkan otomatis** ke varian. Nilainya tetap tersimpan, dan tampil sebagai catatan "Harga lama di barang" sampai Anda mengisinya di varian.
+
+### Ditambahkan
+- Foto untuk setiap varian, misalnya untuk membedakan bor 12V dan 48V yang bentuknya berbeda.
+- Harga beli per unit dan tanggal beli untuk setiap varian (khusus admin).
+- Satu baris per varian: foto, nama, jumlah, harga beli, tanggal beli, dan tombol hapus.
+- Galeri foto yang bisa digeser di halaman detail barang: foto barang, disusul foto setiap varian. Di laptop tersedia panah dan titik penanda.
+- Mengetuk sebuah varian di halaman detail memindahkan galeri ke fotonya.
+- Saat meminjam, foto varian yang dipilih tampil sebagai pratinjau.
+- Barang yang belum punya foto sendiri memakai foto varian pertamanya sebagai sampul di daftar barang.
+
+### Diubah
+- Barang yang memakai varian mencatat harga dan tanggal beli di variannya. Barang tanpa varian tetap mencatatnya di barang.
+- Foto yang diganti atau dihapus ikut dihapus dari penyimpanan, termasuk foto barang yang diganti. Sebelumnya foto lama menumpuk.
+- Halaman form barang dibuat lebih lebar supaya baris varian muat dalam satu baris di laptop.
+
 ## 1.3.0
 
 Lanjutan dari 1.2.0. Menggabungkan perbaikan dari dua varian pengembangan ke dalam satu aplikasi.

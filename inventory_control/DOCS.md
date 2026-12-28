@@ -14,7 +14,7 @@ Aplikasi ini punya login sendiri. Jadi warga **tidak perlu** punya akun Home Ass
 | **Tim Internal** | Pembantu admin. Bisa menambah barang dan menyetujui pinjaman. |
 | **Warga** | Peminjam. Bisa melihat barang dan mengajukan pinjaman. |
 | **Inventory** | Kelompok barang. Contoh: "Barang Pribadi" dan "Aset Gang". |
-| **Varian** | Tipe berbeda dari satu barang yang sama. Contoh: satu bor dengan baterai kecil, sedang, dan besar. |
+| **Varian** | Tipe berbeda dari satu barang yang sama. Contoh: satu bor dengan versi 12V dan 48V, atau dengan baterai kecil, sedang, dan besar. |
 | **Kode barang** | Nomor pengenal barang yang dibuat otomatis, contoh `IN-MSN-001`. |
 
 ## 1. Memasang aplikasi
@@ -61,12 +61,12 @@ Ada dua cara. Keduanya memakai username dan password aplikasi yang sama.
 | Yang bisa dilakukan | Admin | Tim Internal | Warga |
 |---|---|---|---|
 | Melihat daftar barang dan stok | Ya | Ya | Ya |
-| Menambah dan mengubah barang, termasuk varian | Ya | Ya | Tidak |
+| Menambah dan mengubah barang, termasuk varian dan foto varian | Ya | Ya | Tidak |
 | Mengajukan pinjaman, membatalkannya, dan mengajukan pengembalian | Ya | Ya | Ya |
 | Menyetujui atau menolak pinjaman, dan memastikan barang sudah kembali | Ya | Ya, kecuali pinjamannya sendiri | Tidak |
 | Mencatat pinjaman untuk orang yang tidak punya akun | Ya | Tidak | Tidak |
 | Melihat semua peminjam dan riwayat | Ya | Ya | Hanya pinjaman sendiri |
-| Melihat dan mengisi harga serta tanggal beli | Ya | Tidak | Tidak |
+| Melihat dan mengisi harga serta tanggal beli (di barang dan di varian) | Ya | Tidak | Tidak |
 | Menghapus barang dan pengguna | Ya | Tidak | Tidak |
 | Mengatur inventory, kategori, nama aplikasi, dan pengguna | Ya | Tidak | Tidak |
 | Mengganti password sendiri | Ya | Ya | Ya |
@@ -86,7 +86,7 @@ Untuk Admin dan Tim Internal.
    - **Kategori:** biarkan **Otomatis**. Aplikasi akan menebak dari nama barang. Anda juga bisa memilih sendiri, atau menulis kategori baru.
    - **Jumlah:** banyaknya barang. Kolom ini hilang sendiri kalau barang memakai varian.
    - **Lokasi simpan:** boleh kosong. Nanti tertulis "Belum diisi".
-   - **Tanggal pembelian** dan **Harga beli:** hanya untuk admin, dan boleh kosong. Harga boleh ditulis `1.500.000` atau `Rp 1.500.000`.
+   - **Tanggal pembelian** dan **Harga beli:** hanya untuk admin, dan boleh kosong. Harga boleh ditulis `1.500.000` atau `Rp 1.500.000`. Kalau barang memakai varian, kedua kolom ini diisi di baris varian (lihat di bawah).
    - **Foto:** paling besar 2 MB, berupa JPG, PNG, atau WebP.
 4. Klik **Simpan**.
 
@@ -109,7 +109,7 @@ Kode dibuat otomatis dan tidak berubah lagi. Bentuknya: **kode inventory – kod
 
 ### Varian barang
 
-Pakai varian kalau satu barang punya beberapa tipe dengan stok berbeda. Contoh: satu bor dengan baterai 2.0Ah, 4.0Ah, dan 5.0Ah. Kode barangnya tetap satu, tetapi stok setiap baterai dihitung sendiri.
+Pakai varian kalau satu barang punya beberapa tipe dengan stok berbeda. Contoh: satu bor dengan versi 12V dan 48V, atau dengan baterai 2.0Ah, 4.0Ah, dan 5.0Ah. Kode barangnya tetap satu, tetapi stok setiap varian dihitung sendiri.
 
 1. Di form barang, cari bagian **Varian**.
 2. Isi **Nama varian** dan **Jumlah** di baris pertama.
@@ -125,7 +125,28 @@ Perlu diingat:
 - Varian yang **sedang dipinjam** tidak bisa dihapus sampai barangnya kembali.
 - Satu barang paling banyak 50 varian. Nama varian dalam satu barang tidak boleh sama.
 - Peminjam wajib memilih varian. Kalau varian yang dipilih habis, pinjaman ditolak, walaupun varian lain masih ada.
-- Varian juga bisa diatur di halaman detail barang, bagian **Kelola varian**.
+- Varian juga bisa diatur di halaman detail barang, bagian **Kelola varian**. Di sana hanya nama dan jumlah. Foto, harga, dan tanggal beli diatur lewat **Edit barang**.
+
+### Foto, harga, dan tanggal beli varian
+
+Setiap varian punya satu baris di form barang. Isinya, dari kiri ke kanan: **foto**, **nama varian**, **jumlah**, **harga beli per unit**, dan **tanggal beli**, lalu tombol merah **×** untuk menghapus. Di HP, baris yang sama dibagi menjadi tiga tingkat supaya muat.
+
+- **Foto:** ketuk kotak foto (tanda +) untuk memilih gambar, paling besar 2 MB. Foto membantu membedakan varian yang bentuknya berbeda, misalnya bor 12V dan bor 48V. Untuk menghapus foto, centang **hapus** di bawah foto itu lalu simpan.
+- **Harga beli** dicatat **per unit**. Kalau Anda punya 3 buah seharga Rp 500.000 per buah, tulis 500.000, bukan 1.500.000.
+- **Harga dan tanggal beli** hanya terlihat dan bisa diisi oleh admin. Boleh dikosongkan. Tim Internal dan Warga tidak melihatnya.
+- Barang yang memakai varian mencatat harga dan tanggal beli di variannya. Barang tanpa varian tetap mencatatnya di barang.
+- Kalau barang lama sudah punya harga atau tanggal beli, nilainya **tidak dipindahkan otomatis**. Nilai itu tampil sebagai catatan "Harga lama di barang". Isi harga dan tanggal di baris varian, lalu centang **Hapus catatan harga lama saat disimpan** kalau catatan itu sudah tidak diperlukan.
+- Foto yang lebih dari 2 MB ditolak, dan aplikasi tidak memperkecilnya sendiri. Total foto varian dalam sekali simpan paling besar 20 MB.
+
+### Galeri foto di halaman detail
+
+Di halaman detail barang, gambar utama berupa galeri yang bisa digeser: foto barang lebih dulu, lalu foto setiap varian dengan nama variannya.
+
+- Di HP, geser dengan jari ke kiri atau ke kanan.
+- Di laptop, klik panah di kiri atau kanan gambar, atau klik salah satu titik di bawahnya.
+- Mengetuk nama sebuah varian di daftar varian memindahkan galeri ke foto varian itu.
+- Saat meminjam barang, foto varian yang dipilih tampil di bawah pilihan varian.
+- Barang yang belum punya foto sendiri memakai foto varian pertamanya sebagai gambar sampul di daftar barang.
 
 ## 6. Meminjam barang (untuk warga)
 
@@ -192,6 +213,8 @@ Yang **tidak bisa** dihapus, supaya riwayat tetap lengkap:
 - Barang yang pernah dipinjam. Kalau perlu, ubah nama atau jumlahnya lewat **Edit barang**.
 - Pengguna yang pernah meminjam. Kalau perlu, ganti password atau hak aksesnya.
 - Akun yang sedang Anda pakai sendiri.
+
+Saat barang dihapus, foto barang dan foto variannya ikut dihapus dari penyimpanan.
 
 ## 10. Membuka dari dashboard Home Assistant
 
@@ -282,6 +305,7 @@ Yang perlu diketahui:
 | Tombol **Update** tidak muncul | Tutup halaman Install app, buka lagi, lalu klik **⋮ → Check for updates**. |
 | Tampilan masih versi lama | Di laptop tekan **Ctrl+F5**. Di HP, tutup lalu buka lagi. |
 | Muncul halaman "Terjadi masalah" | Baca pesannya, lalu tekan **Kembali**. Isian form biasanya masih ada. |
+| Foto varian atau foto barang ditolak | Foto paling besar 2 MB, dan hanya JPG, PNG, atau WebP. Perkecil fotonya, atau pilih foto lain. |
 | Muncul "Terlalu banyak percobaan yang salah" | Tunggu beberapa menit, atau minta admin mereset password. |
 | Tombol **Kembali ke Dashboard** tidak muncul | Tombol ini hanya muncul di dalam Home Assistant. Pastikan isian **Pengaturan → Tombol kembali ke Dashboard** tidak kosong. |
 | Tombol **Kembali ke Dashboard** tidak bekerja | Home Assistant Anda mungkin tidak mengizinkan tombol ini. Pakai menu samping Home Assistant untuk kembali. Menu **Barang** di dalam aplikasi tetap bisa dipakai. |
@@ -290,7 +314,7 @@ Yang perlu diketahui:
 ## 15. Yang belum bisa
 
 - Belum ada QR code, notifikasi, dan ekspor ke Excel.
-- Foto barang paling besar 2 MB. Foto peminjaman paling besar 8 MB. Hanya JPG, PNG, dan WebP.
+- Foto barang dan foto varian paling besar 2 MB. Foto peminjaman paling besar 8 MB. Hanya JPG, PNG, dan WebP. Foto yang kebesaran tidak diperkecil otomatis.
 - Data dari aplikasi inventaris lain tidak bisa dipindahkan otomatis.
 - **Jangan dibuka langsung ke internet.** Pakai di jaringan rumah atau lewat Home Assistant saja. Alasannya ada di bagian "Untuk yang paham teknis".
 
@@ -316,7 +340,6 @@ Bagian ini tidak perlu dibaca untuk pemakaian sehari-hari.
 ### Login dan keamanan
 
 - Tombol kembali hanya menerima jalur di domain Home Assistant yang sama; domain pada alamat lengkap dibuang otomatis. Tombol bekerja dengan mengganti alamat jendela utama, jadi bisa gagal kalau iframe panel tidak mengizinkannya.
-
 - App tidak meminta izin khusus: tidak memakai host network, tidak berjalan dengan hak istimewa, dan tidak mengubah protection mode.
 - App memakai Ingress dengan `panel_admin: false`. Semua pengguna Home Assistant, bukan hanya admin, bisa melihat menunya di sidebar, tetapi tetap harus login ke aplikasi.
 - Password disimpan sebagai hash.
@@ -340,6 +363,7 @@ docker exec -it NAMA-CONTAINER python /app/app.py reset-password NAMA-ADMIN
 
 - Database dan foto disimpan di folder data milik app.
 - Update hanya menambah kolom atau tabel baru kalau diperlukan, dan tidak menghapus data.
+- Versi 1.4.0 menambah tiga kolom di tabel varian: foto, harga beli, dan tanggal beli.
 - Dukungan perangkat `aarch64` (misalnya Raspberry Pi) belum diuji langsung.
 
 ## Bantuan
