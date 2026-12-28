@@ -346,6 +346,12 @@ docker exec -it NAMA-CONTAINER python /app/app.py reset-password NAMA-ADMIN
 
 Laporkan masalah atau usulkan fitur lewat [GitHub Issues](https://github.com/bayuarifa/inventory-control/issues). Sertakan nomor versi aplikasi (ada di bagian bawah halaman) dan isi log kalau ada.
 
+## Dukung pengembang
+
+Aplikasi ini gratis dan dikembangkan di waktu luang. Kalau terasa berguna, Anda bisa mentraktir pengembangnya:
+
+**[Rp - Traktir lewat Saweria](https://saweria.co/bayuaziz)**
+
 ## Lisensi
 
 MIT. Teks lengkapnya ada di berkas `LICENSE` di repository.
