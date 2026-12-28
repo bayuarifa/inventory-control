@@ -1,15 +1,17 @@
-import os, json, sqlite3, secrets, hashlib, hmac, html, datetime
+import os, sys, time, sqlite3, secrets, hashlib, hmac, html, datetime
 import re as _re
 from pathlib import Path
 from contextlib import contextmanager
 from typing import List
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from fastapi import FastAPI, Request, Form, UploadFile, File, HTTPException
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import Response as _Response
 
-# INVENTORY CONTROL v1.2.0  (aplikasi mandiri, terpisah dari ZLINK / HA-Inventory)
+# INVENTORY CONTROL v1.3.0  (aplikasi inventaris dan peminjaman barang)
 # Peran    : admin (owner), tim (tim internal), borrower (warga)
 # Inventory: jumlahnya bebas, diatur di menu Pengaturan (nama + kode), tidak perlu restart
 # Kategori : bawaan + kategori sendiri (ketik langsung di form barang atau atur di Pengaturan)
@@ -19,7 +21,8 @@ from starlette.responses import Response as _Response
 # Tanggal  : tampil dan diketik dd/mm/yyyy (database tetap menyimpan format ISO)
 # Tampilan : layar penuh, otomatis menyesuaikan HP, 3 mode (Besar / Kecil / Daftar)
 
-APP_VERSION = '1.2.0'
+APP_VERSION = '1.3.0'
+DEFAULT_APP_NAME = 'Inventory Control'
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DATA.mkdir(parents=True, exist_ok=True)
 (DATA / 'photos').mkdir(exist_ok=True)
@@ -32,30 +35,6 @@ ITEM_PHOTO_MAX = 2 * 1024 * 1024
 LOAN_PHOTO_MAX = 8 * 1024 * 1024
 MAX_VARIANTS = 50
 
-
-def _setting(key, default):
-    """Hanya dipakai sekali untuk mengisi nama inventory awal (versi lama): env > /data/options.json > bawaan."""
-    v = os.getenv(key.upper())
-    if v is None:
-        try:
-            v = json.loads((DATA / 'options.json').read_text(encoding='utf-8')).get(key)
-        except (OSError, ValueError, AttributeError):
-            v = None
-    v = str(v).strip() if v is not None else ''
-    return v or default
-
-
-def _code4(v, default):
-    c = _re.sub(r'[^A-Z0-9]', '', v.upper())[:4]
-    return c or default
-
-
-SEED_A_NAME = 'Inventory ' + _setting('group_a_name', 'ZLINK')[:30]
-SEED_B_NAME = 'Inventory ' + _setting('group_b_name', 'Gang')[:30]
-SEED_A_CODE = _code4(_setting('group_a_code', 'ZL'), 'ZL')
-SEED_B_CODE = _code4(_setting('group_b_code', 'GG'), 'GG')
-if SEED_B_CODE == SEED_A_CODE:
-    SEED_B_CODE = SEED_B_CODE[:3] + '2'
 
 ROLES = {'admin': 'Admin', 'tim': 'Tim Internal', 'borrower': 'Warga'}
 VIEWS = {'besar': 'Besar', 'kecil': 'Kecil', 'daftar': 'Daftar'}
@@ -102,9 +81,11 @@ BUILTIN_CATEGORIES = [
 FALLBACK_CAT = 'LNN'
 
 app = FastAPI(title='Inventory Control', docs_url=None, redoc_url=None)
-# Nama cookie khusus supaya tidak bentrok dengan aplikasi lain (misalnya ZLINK Inventory)
-# yang berjalan di alamat/domain yang sama.
-app.add_middleware(SessionMiddleware, secret_key=KEY.read_text().strip(), session_cookie='invctl_session',
+# Nama cookie login diturunkan dari kunci unik tiap pemasangan, jadi dua pemasangan (atau aplikasi lain)
+# di alamat yang sama tidak saling mengeluarkan pengguna dari login.
+_SECRET = KEY.read_text().strip()
+COOKIE_NAME = 'ic_' + hashlib.sha256(_SECRET.encode()).hexdigest()[:8]
+app.add_middleware(SessionMiddleware, secret_key=_SECRET, session_cookie=COOKIE_NAME,
                    same_site='lax', https_only=os.getenv('COOKIE_SECURE', 'false').lower() == 'true')
 
 
@@ -204,9 +185,13 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS inv_groups(id INTEGER PRIMARY KEY, gkey TEXT UNIQUE NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS inv_categories(code TEXT PRIMARY KEY, name TEXT NOT NULL, keywords TEXT NOT NULL DEFAULT '', builtin INTEGER NOT NULL DEFAULT 0, pos INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS item_variants(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), name TEXT NOT NULL, qty INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS app_settings(k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '');
     DROP INDEX IF EXISTS active_loan;
     ''')
     # migrasi aman untuk database versi lama (hanya menambah kolom, tidak menghapus data)
+    have = set(row[1] for row in c.execute('PRAGMA table_info(users)'))
+    if 'pwv' not in have:
+        c.execute('ALTER TABLE users ADD COLUMN pwv INTEGER NOT NULL DEFAULT 0')
     have = set(row[1] for row in c.execute('PRAGMA table_info(items)'))
     for col, ddl in (('owner_type', "TEXT NOT NULL DEFAULT 'pribadi'"), ('qty', 'INTEGER NOT NULL DEFAULT 1'),
                      ('category', 'TEXT'), ('buy_date', 'TEXT'), ('price', 'INTEGER')):
@@ -220,10 +205,10 @@ with db() as c:
     have = set(row[1] for row in c.execute('PRAGMA table_info(item_variants)'))
     if 'deleted' not in have:
         c.execute('ALTER TABLE item_variants ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
-    # inventory (grup): isi awal dari dua inventory lama, lalu diatur penuh di menu Pengaturan
-    if not c.execute('SELECT 1 FROM inv_groups').fetchone():
-        c.execute('INSERT INTO inv_groups(gkey,name,code,pos) VALUES(?,?,?,?)', ('pribadi', SEED_A_NAME, SEED_A_CODE, 10))
-        c.execute('INSERT INTO inv_groups(gkey,name,code,pos) VALUES(?,?,?,?)', ('gang', SEED_B_NAME, SEED_B_CODE, 20))
+    # inventory (grup): pemasangan baru mulai dengan satu inventory yang bisa diganti namanya di Pengaturan.
+    # Database lama yang belum punya daftar inventory dibuatkan daftar dari nilai yang sudah dipakai barangnya.
+    if not c.execute('SELECT 1 FROM inv_groups').fetchone() and not c.execute('SELECT 1 FROM items').fetchone():
+        c.execute('INSERT INTO inv_groups(gkey,name,code,pos) VALUES(?,?,?,?)', ('pribadi', 'Inventaris Utama', 'IN', 10))
     known = set(row[0] for row in c.execute('SELECT gkey FROM inv_groups'))
     taken = set(row[0] for row in c.execute('SELECT code FROM inv_groups'))
     for row in c.execute('SELECT DISTINCT owner_type FROM items').fetchall():
@@ -231,7 +216,7 @@ with db() as c:
         if k not in known:
             code = _unique_code(taken, k)
             taken.add(code)
-            c.execute('INSERT INTO inv_groups(gkey,name,code,pos) VALUES(?,?,?,?)', (k, str(k).title(), code, 90))
+            c.execute('INSERT INTO inv_groups(gkey,name,code,pos) VALUES(?,?,?,?)', (k, 'Inventaris ' + str(k).title(), code, 90))
     # kategori: isi kategori bawaan (yang sudah ada tidak ditimpa)
     for idx, (code, name, kws) in enumerate(BUILTIN_CATEGORIES):
         c.execute('INSERT OR IGNORE INTO inv_categories(code,name,keywords,builtin,pos) VALUES(?,?,?,1,?)', (code, name, ', '.join(kws), (idx + 1) * 10))
@@ -245,6 +230,63 @@ with db() as c:
 def get_groups(c):
     rows = c.execute('SELECT * FROM inv_groups ORDER BY pos, id').fetchall()
     return rows, dict((r['gkey'], r) for r in rows)
+
+
+BACK_DEFAULT = '/'
+BACK_BAD = 'Alamat tidak valid. Tempel alamat lengkap (diawali https://) atau hanya bagian setelah nama domain, contoh /lovelace/0'
+# Tombol kembali ke Dashboard Home Assistant.
+# Dipasang di <head> supaya tombol kembali langsung tampil (tanpa berkedip) saat halaman dibuka di dalam iframe Home Assistant.
+HEAD_JS = ("<script>try{if(window.self!==window.top){document.documentElement.className+=' inframe';}}"
+           "catch(e){document.documentElement.className+=' inframe';}</script>")
+
+
+def get_setting(c, key, default=''):
+    row = c.execute('SELECT v FROM app_settings WHERE k=?', (key,)).fetchone()
+    return row['v'] if row else default
+
+
+def clean_back(v):
+    """Rapikan alamat Dashboard: hanya jalur di domain yang sama (diawali /). Kosong = sembunyikan tombol."""
+    v = (v or '').strip()
+    if not v:
+        return ''
+    if _re.match(r'(?i)^[a-z][a-z0-9+.\-]*:', v):
+        if not _re.match(r'(?i)^https?://', v):
+            raise HTTPException(400, BACK_BAD)
+        try:
+            sp = urlsplit(v)
+        except ValueError:
+            raise HTTPException(400, BACK_BAD)
+        v = (sp.path or '/') + ('?' + sp.query if sp.query else '') + ('#' + sp.fragment if sp.fragment else '')
+    if not v.startswith('/'):
+        v = '/' + v
+    if v.startswith('//') or len(v) > 200 or not _re.fullmatch(r'/[A-Za-z0-9_\-./?=&%#:+~@,;]*', v):
+        raise HTTPException(400, BACK_BAD)
+    return v
+
+
+def back_strip(path):
+    if not path:
+        return ''
+    return ('<div class="topback"><button type="button" class="backbtn" data-back="' + esc(path) + '">'
+            '<span aria-hidden="true">&larr;</span> Kembali ke Dashboard</button></div>')
+
+
+def app_section(r, name):
+    f = field('app_name', 'Nama aplikasi', name, required=False, extra=' maxlength="40" placeholder="' + DEFAULT_APP_NAME + '"')
+    return ('<h3>Nama aplikasi</h3><p class="muted">Tampil di judul halaman dan di bagian atas aplikasi. '
+            'Kosongkan untuk memakai nama bawaan (' + DEFAULT_APP_NAME + ').</p>'
+            '<div class="card">' + form(r, '/settings/appname', f, 'Simpan') + '</div>')
+
+
+def back_section(r, current):
+    f = field('back_path', 'Alamat Dashboard utama', current, required=False, extra=' maxlength="200" placeholder="/lovelace/0"')
+    return ('<h3>Tombol kembali ke Dashboard</h3>'
+            '<p class="muted">Saat aplikasi ini dibuka dari dalam Home Assistant, muncul tombol kuning "Kembali ke Dashboard" di bagian atas. '
+            'Isi dengan alamat Dashboard utama: buka Dashboard itu di browser, lalu salin tulisan setelah nama domain pada kolom alamat '
+            '(contoh: /lovelace/0). Alamat lengkap juga boleh ditempel. Bawaan: / (Dashboard utama Home Assistant). '
+            'Kosongkan untuk menyembunyikan tombol.</p>'
+            '<div class="card">' + form(r, '/settings/back', f, 'Simpan') + '</div>')
 
 
 # ---------------------------------------------------------------- util
@@ -275,7 +317,10 @@ def current_user(r):
     if not uid:
         return None
     with db() as c:
-        return c.execute('SELECT * FROM users WHERE id=?', (uid,)).fetchone()
+        u = c.execute('SELECT * FROM users WHERE id=?', (uid,)).fetchone()
+    if u is None or r.session.get('pwv', 0) != u['pwv']:
+        return None          # akun dihapus, atau password sudah diganti dari perangkat lain
+    return u
 
 
 def is_staff(u):
@@ -314,6 +359,39 @@ def parse_int(v, lo, hi, label):
 
 def clean(v, limit=120):
     return (v or '').strip()[:limit]
+
+
+# ---------------------------------------------------------------- pembatasan percobaan salah
+LOGIN_MAX = 5
+LOGIN_WINDOW = 300
+_FAILS = {}
+
+
+def throttle_key(r, name):
+    ip = r.client.host if r.client else '?'
+    return ip + '|' + (name or '').strip().lower()[:80]
+
+
+def throttle_check(key):
+    now = time.time()
+    lst = [t for t in _FAILS.get(key, []) if now - t < LOGIN_WINDOW]
+    if lst:
+        _FAILS[key] = lst
+    else:
+        _FAILS.pop(key, None)
+    if len(lst) >= LOGIN_MAX:
+        wait = int((lst[0] + LOGIN_WINDOW - now) // 60) + 1
+        raise HTTPException(429, 'Terlalu banyak percobaan yang salah. Coba lagi dalam ' + str(wait) + ' menit.')
+
+
+def throttle_fail(key):
+    if len(_FAILS) > 5000:
+        _FAILS.clear()
+    _FAILS.setdefault(key, []).append(time.time())
+
+
+def throttle_ok(key):
+    _FAILS.pop(key, None)
 
 
 # ---------------------------------------------------------------- tanggal dd/mm/yyyy
@@ -589,9 +667,10 @@ def variant_block(vs):
             '<p class="muted" data-vtotal="1"></p><p class="muted" data-vremoved="1"></p></div>')
 
 
-def form(r, path, fields, button='Simpan', upload=False):
+def form(r, path, fields, button='Simpan', upload=False, confirm=''):
     enctype = ' enctype="multipart/form-data"' if upload else ''
-    return ('<form method="post" action="' + esc(path) + '"' + enctype + '>'
+    conf = ' data-confirm="1"' if confirm else ''
+    return ('<form method="post" action="' + esc(path) + '"' + enctype + conf + '>'
             '<input type="hidden" name="csrf" value="' + esc(csrf(r)) + '">'
             + fields + '<button type="submit">' + esc(button) + '</button></form>')
 
@@ -608,7 +687,7 @@ h3{margin:16px 0 8px}
 
 .stick{position:sticky;top:0;z-index:50;box-shadow:0 2px 8px #0003}
 header{background:#153e69;color:#fff;padding:8px 16px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px}
-header .brand{margin:0;font-size:18px;letter-spacing:.5px;white-space:nowrap}
+header .brand{margin:0;font-size:18px;letter-spacing:.5px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-transform:uppercase}
 header nav{display:flex;flex-wrap:wrap;align-items:center;gap:2px}
 header nav a{color:#fff;text-decoration:none;font-weight:600;padding:7px 11px;border-radius:8px}
 header nav a:hover{background:#ffffff26}
@@ -618,6 +697,7 @@ header .right form{margin:0}
 header .right button{margin:0;padding:7px 12px;background:#456b8e}
 .who{display:flex;align-items:center;gap:6px;font-weight:600}
 .who .tag{background:#dbe8f5;color:#153e69}
+.who a{color:#fff;text-decoration:none}
 
 .toolbar{background:#e8eff6;border-bottom:1px solid #cfdae6;padding:8px 16px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .toolbar h1{font-size:18px;margin:0 6px 0 0}
@@ -634,6 +714,11 @@ header .right button{margin:0;padding:7px 12px;background:#456b8e}
 @media(min-width:761px){.seg.tabs{max-width:40vw}}
 @media(max-width:1500px){.toolbar h1{display:none}}
 
+.topback{display:none;background:#0f2f52;padding:6px 16px}
+html.inframe .topback{display:block}
+.backbtn{display:inline-flex;align-items:center;gap:8px;margin:0;min-height:42px;padding:8px 18px;background:#ffb300;color:#1b1b1b;border:0;border-radius:10px;font:inherit;font-weight:800;font-size:16px;cursor:pointer}
+.backbtn:active{background:#e09f00}
+@media(max-width:760px){.topback{padding:4px 10px}.backbtn{width:100%;justify-content:center}}
 main{padding:14px 16px 40px;margin:0 auto}
 main.wide{max-width:none}
 main.mid{max-width:1100px}
@@ -759,6 +844,12 @@ td.act input{max-width:240px;padding:6px 8px;margin:3px 0 6px}
  .vhead,.vrow{grid-template-columns:minmax(0,1fr) 78px 40px;gap:6px}
  .vdel{width:40px}
 }
+@media(max-width:480px){
+ header.many nav a{padding:7px 4px;font-size:12px}
+ header.many nav{gap:0}
+ header.many .right button{padding:7px 7px;font-size:12px}
+ header.many{gap:2px 2px;padding:6px 6px}
+}
 '''
 
 SCRIPT = r'''
@@ -789,6 +880,8 @@ document.addEventListener('click',function(e){
   vstate(b2);}
 });
 document.addEventListener('input',function(e){var b=e.target.closest?e.target.closest('[data-vbox]'):null;if(b){vstate(b);}});
+document.addEventListener('submit',function(e){var f=e.target;if(!f||!f.getAttribute||!f.getAttribute('data-confirm')){return;}if(f.getAttribute('data-armed')==='1'){return;}e.preventDefault();var b=f.querySelector('button[type=submit]');if(!b){return;}var t=b.textContent;f.setAttribute('data-armed','1');b.textContent='Yakin? Tekan sekali lagi';setTimeout(function(){f.removeAttribute('data-armed');b.textContent=t;},6000);},true);
+document.addEventListener('click',function(e){var b=e.target.closest?e.target.closest('[data-back]'):null;if(!b){return;}e.preventDefault();var p=b.getAttribute('data-back')||'/';try{window.top.location.href=p;}catch(x){}});
 var boxes=document.querySelectorAll('[data-vbox]');for(var k=0;k<boxes.length;k++){vstate(boxes[k]);}
 })();
 '''
@@ -808,18 +901,59 @@ def page(r, title, content, toolbar='', width='narrow'):
         if u['role'] == 'admin':
             nav += link('/users', 'Pengguna', 'Pengguna', path.startswith('/users'))
             nav += link('/settings', 'Pengaturan', 'Atur', path.startswith('/settings'))
-        right = ('<span class="who"><span class="nm-user">' + esc(u['username']) + '</span><span class="tag">'
+        nav += link('/account', 'Akun', 'Akun', path.startswith('/account'))
+        right = ('<span class="who"><a class="nm-user" href="/account">' + esc(u['username']) + '</a><span class="tag">'
                  + esc(ROLES.get(u['role'], u['role'])) + '</span></span>' + form(r, '/logout', '', 'Keluar'))
-    head = ('<header' + (' class="hasnav"' if u else '') + '><h2 class="brand">INVENTORY<span class="long"> CONTROL</span></h2><nav>' + nav
+    with db() as c:
+        back = get_setting(c, 'back_path', BACK_DEFAULT)
+        app_name = get_setting(c, 'app_name', '') or DEFAULT_APP_NAME
+    head = ('<header' + (' class="hasnav' + (' many' if u['role'] == 'admin' else '') + '"' if u else '') + '><h2 class="brand">' + esc(app_name) + '</h2><nav>' + nav
             + '</nav><div class="right">' + right + '</div></header>')
     title_html = '' if toolbar else '<h1>' + esc(title) + '</h1>'
     return HTMLResponse('<!doctype html><html lang="id"><head><meta charset="utf-8">'
                         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-                        '<title>' + esc(title) + ' - Inventory Control</title><style>' + CSS + '</style></head><body>'
-                        '<div class="stick">' + head + toolbar + '</div>'
+                        '<title>' + esc(title) + ' - ' + esc(app_name) + '</title><style>' + CSS + '</style>' + HEAD_JS + '</head><body>'
+                        '<div class="stick">' + back_strip(back) + head + toolbar + '</div>'
                         '<main class="' + width + '">' + title_html + content + '</main>'
-                        '<footer class="foot">Inventory Control v' + APP_VERSION + '</footer>'
+                        '<footer class="foot">' + esc(app_name) + ' v' + APP_VERSION + '</footer>'
                         '<script>' + SCRIPT + '</script></body></html>')
+
+
+# ---------------------------------------------------------------- halaman kesalahan
+def error_page(request, status, message):
+    msg = esc(message)
+    extra = '<a class="btn" href="/login">Login</a> ' if status == 401 else ''
+    body = ('<div class="card"><p><b>' + msg + '</b></p><p>' + extra
+            + '<button type="button" class="btn alt" onclick="history.back()">Kembali</button> '
+            '<a class="btn" href="/">Ke halaman utama</a></p></div>')
+    try:
+        resp = page(request, 'Terjadi masalah', body)
+        resp.status_code = status
+        return resp
+    except Exception:
+        return HTMLResponse('<!doctype html><meta charset="utf-8"><title>Terjadi masalah</title><p>' + msg
+                            + '</p><p><a href="/">Kembali</a></p>', status_code=status)
+
+
+_STD_ERR = {404: 'Halaman atau data tidak ditemukan.', 405: 'Aksi ini tidak dikenali.'}
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request, exc):
+    detail = exc.detail if isinstance(exc.detail, str) else 'Terjadi kesalahan.'
+    if exc.status_code in _STD_ERR and detail in ('Not Found', 'Method Not Allowed', ''):
+        detail = _STD_ERR[exc.status_code]
+    return error_page(request, exc.status_code, detail)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    return error_page(request, 422, 'Isian formulir belum lengkap atau tidak sesuai. Tekan Kembali, lalu periksa kolom yang wajib diisi.')
+
+
+@app.exception_handler(Exception)
+async def server_error(request, exc):
+    return error_page(request, 500, 'Terjadi kesalahan di server. Coba lagi. Jika terus berulang, periksa log aplikasi.')
 
 
 # ---------------------------------------------------------------- login
@@ -854,12 +988,17 @@ def login(r: Request):
 @app.post('/login')
 def login_post(r: Request, username: str = Form(...), password: str = Form(...), csrf_value: str = Form(..., alias='csrf')):
     check_csrf(r, csrf_value)
+    key = throttle_key(r, username)
+    throttle_check(key)
     with db() as c:
         u = c.execute('SELECT * FROM users WHERE username=?', (username,)).fetchone()
     if not u or not verify_password(password, u['password']):
+        throttle_fail(key)
         raise HTTPException(401, 'Username atau password salah')
+    throttle_ok(key)
     r.session.clear()
     r.session['uid'] = u['id']
+    r.session['pwv'] = u['pwv']
     csrf(r)
     return go('/')
 
@@ -869,6 +1008,49 @@ def logout(r: Request, csrf_value: str = Form(..., alias='csrf')):
     check_csrf(r, csrf_value)
     r.session.clear()
     return go('/login')
+
+
+# ---------------------------------------------------------------- akun sendiri
+def check_new_password(pw, pw2=None):
+    if len(pw) < 8:
+        raise HTTPException(400, 'Password baru minimal 8 karakter')
+    if pw2 is not None and pw != pw2:
+        raise HTTPException(400, 'Password baru dan ulangannya tidak sama')
+
+
+@app.get('/account')
+def account(r: Request, ok: str = ''):
+    u = require(r)
+    fields = (field('old_password', 'Password saat ini', kind='password', extra=' autocomplete="current-password"')
+              + field('new_password', 'Password baru (minimal 8 karakter)', kind='password', extra=' minlength="8" autocomplete="new-password"')
+              + field('new_password2', 'Ulangi password baru', kind='password', extra=' minlength="8" autocomplete="new-password"'))
+    msg = '<div class="card"><b>Password berhasil diganti.</b></div>' if ok == '1' else ''
+    info = ('<div class="card"><p>Username: <b>' + esc(u['username']) + '</b></p><p>Hak akses: <span class="tag">'
+            + esc(ROLES.get(u['role'], u['role'])) + '</span></p></div>')
+    return page(r, 'Akun saya', msg + info + '<div class="card"><h3>Ganti password</h3>' + form(r, '/account/password', fields, 'Ganti password')
+                + '<p class="muted">Setelah diganti, perangkat lain yang sedang login akan keluar otomatis.</p></div>')
+
+
+@app.post('/account/password')
+def account_password(r: Request, old_password: str = Form(''), new_password: str = Form(''), new_password2: str = Form(''),
+                     csrf_value: str = Form(..., alias='csrf')):
+    u = require(r)
+    check_csrf(r, csrf_value)
+    key = 'pw|' + str(u['id'])
+    throttle_check(key)
+    if not verify_password(old_password, u['password']):
+        throttle_fail(key)
+        raise HTTPException(400, 'Password saat ini salah')
+    throttle_ok(key)
+    check_new_password(new_password, new_password2)
+    if new_password == old_password:
+        raise HTTPException(400, 'Password baru tidak boleh sama dengan yang lama')
+    with db() as c:
+        begin(c)
+        c.execute('UPDATE users SET password=?, pwv=pwv+1 WHERE id=?', (hash_password(new_password), u['id']))
+        pwv = c.execute('SELECT pwv FROM users WHERE id=?', (u['id'],)).fetchone()[0]
+    r.session['pwv'] = pwv
+    return go('/account?ok=1')
 
 
 # ---------------------------------------------------------------- daftar barang
@@ -1038,7 +1220,12 @@ def editor(r, i=None):
                      'placeholder="contoh: 1.500.000" value="' + esc(price_val) + '"></label>')
     fields += photo_field('photo', 'Foto (maks 2 MB)')
     action = '/item/' + str(i['id']) + '/save' if i else '/item/save'
-    return page(r, 'Form Barang', '<div class="card">' + form(r, action, fields, 'Simpan', True) + '</div>')
+    extra = ''
+    if i and admin:
+        extra = ('<div class="card"><h3>Hapus barang</h3><p class="muted">Barang yang belum pernah dipinjam bisa dihapus permanen. '
+                 'Barang yang sudah punya riwayat pinjaman tidak bisa dihapus supaya riwayatnya tetap utuh.</p>'
+                 + form(r, '/item/' + str(i['id']) + '/delete', '', 'Hapus barang', confirm='1').replace('<button type="submit">', '<button type="submit" class="danger">') + '</div>')
+    return page(r, 'Form Barang', '<div class="card">' + form(r, action, fields, 'Simpan', True) + '</div>' + extra)
 
 
 @app.get('/item/new')
@@ -1144,6 +1331,29 @@ async def update_item(r: Request, item_id: int, csrf_value: str = Form(..., alia
                       photo: UploadFile = File(None)):
     return await save_item(r, csrf_value, name, brand, location, spec, photo, owner_type, qty, category, new_category,
                            buy_date, price, v_id, v_name, v_qty, item_id)
+
+
+@app.post('/item/{item_id}/delete')
+def item_delete(r: Request, item_id: int, csrf_value: str = Form(..., alias='csrf')):
+    require(r, admin=True)
+    check_csrf(r, csrf_value)
+    photo_name = None
+    with db() as c:
+        begin(c)
+        i = c.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
+        if not i:
+            raise HTTPException(404)
+        if c.execute('SELECT 1 FROM loans WHERE item_id=?', (item_id,)).fetchone():
+            raise HTTPException(409, 'Barang ini sudah punya riwayat pinjaman sehingga tidak bisa dihapus, supaya riwayatnya tetap utuh. Anda masih bisa mengubah nama atau jumlahnya lewat Edit barang.')
+        c.execute('DELETE FROM item_variants WHERE item_id=?', (item_id,))
+        c.execute('DELETE FROM items WHERE id=?', (item_id,))
+        photo_name = i['photo']
+    if photo_name:
+        try:
+            (DATA / 'photos' / Path(photo_name).name).unlink()
+        except OSError:
+            pass
+    return go('/')
 
 
 @app.get('/photo/{item_id}')
@@ -1525,10 +1735,17 @@ def users(r: Request):
     for x in rows:
         tag = '<span class="tag">' + esc(ROLES.get(x['role'], x['role'])) + '</span>'
         if x['id'] == me['id']:
-            content += '<div class="card">' + esc(x['username']) + ' ' + tag + ' (akun Anda)</div>'
+            content += '<div class="card">' + esc(x['username']) + ' ' + tag + ' (akun Anda. Ganti password lewat menu Akun)</div>'
         else:
+            uid = str(x['id'])
+            pwf = field('new_password', 'Password baru (minimal 8 karakter)', kind='password', extra=' minlength="8" autocomplete="new-password"')
             content += ('<div class="card">' + esc(x['username']) + ' ' + tag
-                        + form(r, '/users/' + str(x['id']) + '/role', select_field('role', 'Hak akses', ROLES, x['role']), 'Ubah hak akses') + '</div>')
+                        + form(r, '/users/' + uid + '/role', select_field('role', 'Hak akses', ROLES, x['role']), 'Ubah hak akses')
+                        + '<details><summary>Reset password</summary>' + form(r, '/users/' + uid + '/password', pwf, 'Reset password')
+                        + '<p class="muted">Pengguna ini akan keluar dari semua perangkat dan harus login dengan password baru.</p></details>'
+                        + '<details><summary>Hapus pengguna</summary><p class="muted">Hanya pengguna yang belum pernah meminjam yang bisa dihapus.</p>'
+                        + form(r, '/users/' + uid + '/delete', '', 'Hapus pengguna', confirm='1').replace('<button type="submit">', '<button type="submit" class="danger">')
+                        + '</details></div>')
     return page(r, 'Pengguna', content)
 
 
@@ -1561,6 +1778,37 @@ def change_role(r: Request, user_id: int, role: str = Form(...), csrf_value: str
     return go('/users')
 
 
+@app.post('/users/{user_id}/password')
+def reset_password(r: Request, user_id: int, new_password: str = Form(''), csrf_value: str = Form(..., alias='csrf')):
+    me = require(r, admin=True)
+    check_csrf(r, csrf_value)
+    if user_id == me['id']:
+        raise HTTPException(400, 'Untuk mengganti password akun sendiri, pakai menu Akun')
+    check_new_password(new_password)
+    with db() as c:
+        begin(c)
+        if not c.execute('SELECT id FROM users WHERE id=?', (user_id,)).fetchone():
+            raise HTTPException(404)
+        c.execute('UPDATE users SET password=?, pwv=pwv+1 WHERE id=?', (hash_password(new_password), user_id))
+    return go('/users')
+
+
+@app.post('/users/{user_id}/delete')
+def delete_user(r: Request, user_id: int, csrf_value: str = Form(..., alias='csrf')):
+    me = require(r, admin=True)
+    check_csrf(r, csrf_value)
+    if user_id == me['id']:
+        raise HTTPException(400, 'Akun yang sedang dipakai tidak bisa dihapus')
+    with db() as c:
+        begin(c)
+        if not c.execute('SELECT id FROM users WHERE id=?', (user_id,)).fetchone():
+            raise HTTPException(404)
+        if c.execute('SELECT 1 FROM loans WHERE user_id=?', (user_id,)).fetchone():
+            raise HTTPException(409, 'Pengguna ini punya riwayat pinjaman sehingga tidak bisa dihapus. Anda bisa mengganti password atau hak aksesnya.')
+        c.execute('DELETE FROM users WHERE id=?', (user_id,))
+    return go('/users')
+
+
 # ---------------------------------------------------------------- pengaturan: inventory (grup) + kategori
 def clean_gcode(v):
     code = _re.sub(r'[^A-Z0-9]', '', (v or '').upper())
@@ -1584,7 +1832,9 @@ def settings(r: Request):
         gcount = dict((row[0], row[1]) for row in c.execute('SELECT owner_type, COUNT(*) FROM items GROUP BY owner_type'))
         cats = c.execute("SELECT * FROM inv_categories ORDER BY CASE code WHEN 'LNN' THEN 1 ELSE 0 END, name COLLATE NOCASE").fetchall()
         ccount = dict((row[0], row[1]) for row in c.execute('SELECT category, COUNT(*) FROM items GROUP BY category'))
-    content = ('<h3>Inventory</h3><p class="muted">Tambah inventory sebanyak yang dibutuhkan. Perubahan langsung berlaku, tanpa restart. '
+        back = get_setting(c, 'back_path', BACK_DEFAULT)
+        app_name = get_setting(c, 'app_name', '') or DEFAULT_APP_NAME
+    content = app_section(r, app_name) + back_section(r, back) + ('<h3>Inventory</h3><p class="muted">Tambah inventory sebanyak yang dibutuhkan. Perubahan langsung berlaku, tanpa restart. '
                'Mengubah kode hanya berlaku untuk barang baru. Kode barang lama tidak berubah.</p>')
     for g in glist:
         n = gcount.get(g['gkey'], 0)
@@ -1617,6 +1867,28 @@ def settings(r: Request):
           + field('code', 'Kode (boleh kosong = otomatis)', '', required=False, extra=' maxlength="4"') + '</div>')
     content += '<div class="card"><b>Tambah kategori</b>' + form(r, '/settings/category/add', cf, 'Tambah kategori') + '</div>'
     return page(r, 'Pengaturan', content, width='mid')
+
+
+@app.post('/settings/appname')
+def appname_save(r: Request, app_name: str = Form(''), csrf_value: str = Form(..., alias='csrf')):
+    require(r, admin=True)
+    check_csrf(r, csrf_value)
+    value = clean(app_name, 40)
+    with db() as c:
+        begin(c)
+        c.execute('INSERT OR REPLACE INTO app_settings(k,v) VALUES(?,?)', ('app_name', value))
+    return go('/settings')
+
+
+@app.post('/settings/back')
+def back_save(r: Request, back_path: str = Form(''), csrf_value: str = Form(..., alias='csrf')):
+    require(r, admin=True)
+    check_csrf(r, csrf_value)
+    value = clean_back(back_path)
+    with db() as c:
+        begin(c)
+        c.execute('INSERT OR REPLACE INTO app_settings(k,v) VALUES(?,?)', ('back_path', value))
+    return go('/settings')
 
 
 @app.post('/settings/group/add')
@@ -1729,6 +2001,29 @@ def category_delete(r: Request, code: str, csrf_value: str = Form(..., alias='cs
             raise HTTPException(409, 'Kategori ini masih dipakai ' + str(n) + ' barang, tidak bisa dihapus')
         c.execute('DELETE FROM inv_categories WHERE code=?', (code,))
     return go('/settings')
+
+
+# ---------------------------------------------------------------- baris perintah: reset password (lupa password admin)
+# Pemakaian di dalam container:  python /app/app.py reset-password NAMA_PENGGUNA [PASSWORD_BARU]
+if __name__ == '__main__':
+    args = sys.argv[1:]
+    if args and args[0] == 'reset-password':
+        import getpass
+        uname = args[1] if len(args) > 1 else input('Nama pengguna: ')
+        newpw = args[2] if len(args) > 2 else getpass.getpass('Password baru (minimal 8 karakter): ')
+        if len(newpw) < 8:
+            print('Password minimal 8 karakter.')
+            sys.exit(1)
+        with db() as c:
+            row = c.execute('SELECT id FROM users WHERE username=?', (uname,)).fetchone()
+            if not row:
+                print('Pengguna tidak ditemukan: ' + uname)
+                sys.exit(1)
+            c.execute('UPDATE users SET password=?, pwv=pwv+1 WHERE id=?', (hash_password(newpw), row['id']))
+        print('Password pengguna ' + uname + ' berhasil diganti.')
+        sys.exit(0)
+    print('Pemakaian: python app.py reset-password NAMA_PENGGUNA [PASSWORD_BARU]')
+    sys.exit(2)
 
 
 # ===== Home Assistant Ingress compatibility (dipakai hanya jika dijalankan sebagai add-on HA) =====

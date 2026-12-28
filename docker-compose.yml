@@ -1,5 +1,6 @@
 # Cara kedua: dijalankan sendiri di Docker (CasaOS, Portainer, atau server Docker lain), tanpa Home Assistant.
 # Jalankan:  docker compose up -d --build     Buka:  http://IP-SERVER:8090
+# Nama aplikasi, inventory, dan kategori diatur di dalam aplikasi (menu Pengaturan).
 services:
   inventory-control:
     build: ./inventory_control
@@ -8,10 +9,6 @@ services:
     ports:
       - "8090:8000"
     environment:
-      - GROUP_A_NAME=ZLINK
-      - GROUP_A_CODE=ZL
-      - GROUP_B_NAME=Gang
-      - GROUP_B_CODE=GG
       - COOKIE_SECURE=false
     volumes:
       - ./data:/data

@@ -1,11 +1,12 @@
 name: "Inventory Control"
-version: "1.2.0"
+version: "1.3.0"
 slug: "inventory_control"
-description: "Inventory Control - inventaris dan peminjaman barang"
+description: "Inventaris dan peminjaman barang: kode otomatis, varian, stok, dan tampilan untuk HP"
 url: "https://github.com/bayuarifa/inventory-control"
 
 arch:
   - amd64
+  - aarch64
 
 startup: application
 boot: auto
