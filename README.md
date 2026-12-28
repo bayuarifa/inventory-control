@@ -2,7 +2,7 @@
 
 > Catat barang, lokasi simpannya, dan siapa yang meminjamnya. Ringan, berbahasa Indonesia, dan berjalan sebagai add-on Home Assistant atau lewat Docker biasa.
 
-saweria-rp.svg](https://saweria.co/bayuaziz)
+<a href="https://saweria.co/bayuaziz"><img src="saweria-rp.svg" alt="Traktir lewat Saweria"></a>
 
 Inventory Control adalah aplikasi web untuk mengelola inventaris dan peminjaman barang: siapa meminjam apa, dibawa ke rumah mana, kapan harus kembali, dan berapa yang hilang atau rusak. Cocok untuk rumah, tim kecil, dan aset bersama lingkungan seperti RT atau gang. Dibuat supaya mudah dipakai orang yang tidak terbiasa dengan aplikasi: satu kartu di dashboard untuk membuka, satu tombol untuk meminjam, dan satu tombol untuk kembali.
 
@@ -119,7 +119,7 @@ Dirilis dengan [lisensi MIT](LICENSE).
 
 Inventory Control gratis dan dikembangkan di waktu luang. Jika aplikasi ini membantu Anda, dukungan sekecil apa pun sangat berarti.
 
-saweria-rp.svg](https://saweria.co/bayuaziz)
+<a href="https://saweria.co/bayuaziz"><img src="saweria-rp.svg" alt="Traktir lewat Saweria"></a>
 
 Tautan langsung: [saweria.co/bayuaziz](https://saweria.co/bayuaziz)
 
@@ -128,7 +128,5 @@ Cara lain yang juga sangat membantu:
 - Beri bintang (**Star**) pada repository ini.
 - Laporkan masalah dan beri saran lewat **Issues**.
 - Ceritakan aplikasi ini ke teman atau tetangga yang butuh mencatat inventaris.
-
-Terima kasih sudah memakai Inventory Control.
 
 Terima kasih sudah memakai Inventory Control.
